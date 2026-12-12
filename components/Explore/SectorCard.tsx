@@ -1,26 +1,37 @@
-import { StyleSheet, TouchableOpacity } from "react-native";
+import { StyleSheet, TouchableOpacity, Platform } from "react-native";
 import { useRouter } from "expo-router";
 import ThemedCard from "../ThemedCard";
 import ThemedText from "../ThemedText";
 import { Sector } from "../../types/location";
+import { Colors } from "../../constants/Colors";
+import { useTheme } from "../../contexts/ThemeContext";
+
 
 interface Props {
-    sector: Sector & { nazwa_rejonu: string };
+    sector: Sector & { nazwa_rejonu?: string };
+	onSectorPress?: (sectorId: number) => void;
+	isSelected?: boolean;
 }
 
-const SectorCard = ({ sector }: Props) => {
+const SectorCard = ({ sector, onSectorPress, isSelected}: Props) => {
     const router = useRouter();
 
     return (
         <TouchableOpacity
             onPress={() =>
+			{
+			if (Platform.OS === "web" && onSectorPress) {
+				onSectorPress(sector.id_sektoru);
+			} else {				
                 router.push({
                     pathname: "/(dashboard)/sector/[id]",
                     params: { id: sector.id_sektoru.toString() },
                 })
+			}
+			}
             }
         >
-            <ThemedCard style={styles.card}>
+            <ThemedCard style={[styles.card]} selected={isSelected}>
                 <ThemedText style={styles.bold}>
                     {sector.nazwa_sektoru}
                 </ThemedText>
