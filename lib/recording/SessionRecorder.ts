@@ -1,6 +1,7 @@
 import type { SQLiteDatabase } from "expo-sqlite";
 import { randomUUID } from "expo-crypto";
-import type { DeviceSample } from "../ble/protocol";
+import { PROTOCOL_VERSION, type Calibration, type DeviceSample } from "../ble/protocol";
+import { deriveSample } from "./derive";
 import {
     BufferedSample,
     SessionCounters,
@@ -10,6 +11,7 @@ import {
     closeOpenIntervals,
     createSession,
     finishSession,
+    insertCalibration,
     insertEvent,
     insertSamples,
     markInterruptedSessions,
@@ -101,6 +103,8 @@ export class SessionRecorder {
     private writeChain: Promise<void> = Promise.resolve();
     private listeners = new Set<Listener>();
     private lastStats: RecorderStats = EMPTY_STATS;
+    // Odniesienie z ESP (CAL) obowiązujące dla kolejnych próbek tej sesji
+    private calibration: Calibration | null = null;
 
     constructor(db: SQLiteDatabase) {
         this.db = db;
@@ -161,6 +165,7 @@ export class SessionRecorder {
         // Sesja jest aktywna od razu - próbki przychodzące w trakcie INSERT-u sesji trafią do bufora
         this.active = session;
         this.buffer = [];
+        this.calibration = null;
         try {
             await this.enqueue(() =>
                 createSession(this.db, {
@@ -172,6 +177,7 @@ export class SessionRecorder {
                     firmware: options.firmware,
                     sampleRateHz: options.sampleRateHz,
                     mtu: options.mtu,
+                    protocolVersion: PROTOCOL_VERSION,
                 }),
             );
         } catch (error) {
@@ -204,7 +210,7 @@ export class SessionRecorder {
                 // Starszy numer: duplikat (INSERT OR IGNORE go pominie) albo przestawiona ramka
                 session.duplicates++;
             }
-            this.buffer.push({ sample, rxMs });
+            this.buffer.push({ sample, rxMs, derived: deriveSample(sample, this.calibration) });
         }
 
         if (this.buffer.length > MAX_BUFFERED_SAMPLES) {
@@ -212,6 +218,15 @@ export class SessionRecorder {
             this.buffer.splice(0, overflow);
             session.lostOnWrite += overflow;
         }
+    }
+
+    // Komunikat CAL z ESP (po ACK:START, po TARE, przed danymi SYNC). Zapis idzie przez tę samą
+    // kolejkę co sesja, więc trafia do bazy po jej utworzeniu.
+    setCalibration(cal: Calibration, rxMs: number): void {
+        const session = this.active;
+        if (!session) return;
+        this.calibration = cal;
+        void this.enqueue(() => insertCalibration(this.db, session.id, cal, rxMs));
     }
 
     reportInvalidPacket(): void {
@@ -254,6 +269,7 @@ export class SessionRecorder {
 
         this.active = null;
         this.buffer = [];
+        this.calibration = null;
         this.emit(EMPTY_STATS);
         return session.id;
     }

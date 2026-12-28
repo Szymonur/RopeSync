@@ -1,37 +1,59 @@
 # Nagrywanie danych z urządzenia RopeSync (BLE)
 
-Ekran **Urządzenie** nagrywa strumień z ESP32 do lokalnej bazy SQLite (migracja 9: `Sesje_pomiarowe`, `Probki_sesji`, `Zdarzenia_sesji`) i eksportuje każdą sesję do trzech plików.
+Ekran **Urządzenie** nagrywa strumień z ESP32 do lokalnej bazy SQLite (migracja 9: `Sesje_pomiarowe`, `Probki_sesji`, `Zdarzenia_sesji`; migracja 10: status czujników, surowy tensometr, żyroskop, `Kalibracje_sesji`) i eksportuje każdą sesję do trzech plików.
 
-## Protokół BLE v1
+Firmware: repozytorium **IOT-climber** (PlatformIO). Środowisko `esp32dev-sim` symuluje czujniki na gołym ESP32, `esp32dev` czyta prawdziwe czujniki.
+
+## Protokół BLE v2
 
 Jedna charakterystyka (`constants/bluetooth.ts`): ESP wysyła NOTIFY, telefon pisze komendy.
+Źródło prawdy: `IOT-climber/include/Protocol.h` ↔ parser `lib/ble/protocol.ts`. Zmiana układu próbki wymaga zmiany w obu miejscach i podbicia wersji protokołu.
 
 Ramka binarna (pierwszy bajt < 0x20), little-endian:
 
 | bajty | pole |
 |---|---|
 | 0 | typ: `0x01` na żywo, `0x02` synchronizacja |
-| 1 | wersja protokołu (`1`) |
-| 2 | liczba próbek (1–5) |
+| 1 | wersja protokołu (`2`) |
+| 2 | liczba próbek (1–6; firmware wysyła 2 na żywo i 4 w SYNC) |
 | 3 | znacznik sesji (zmienia się przy START/STOP) |
-| 4… | próbki po 48 B: `uint32 seq`, `uint32 t_ms`, `float alt_rel, pressure, ax, ay, az, qw, qx, qy, qz, force` |
+| 4… | próbki po 37 B |
 
-Pełna ramka ma 244 B, więc potrzebne jest MTU ≥ 247.
+Próbka (20 Hz):
 
-Komendy: `START`, `STOP`, `TARE`, `RATE:<Hz>` (10–200), `SYNC`.
-Odpowiedzi tekstowe: `ACK:START:<znacznik>:<Hz>:<firmware>`, `ACK:STOP:<znacznik>:<wysłane>:<przepełnienia>`, `ACK:RATE:<Hz>`, `ACK:TARE`, `META:<n>`, `END`.
+| bajty | typ | pole | jednostka |
+|---|---|---|---|
+| 0 | uint32 | `seq` | numer od startu sesji |
+| 4 | uint32 | `t_ms` | ms od startu sesji (zegar ESP) |
+| 8 | uint8 | `status` | bity niżej |
+| 9 | int32 | `load_raw` | surowy HX711, bez tary |
+| 13 | 3 × int16 | `ax, ay, az` | 0,01 m/s², z grawitacją |
+| 19 | 3 × int16 | `gx, gy, gz` | 1/16 °/s |
+| 25 | 4 × int16 | `qw, qx, qy, qz` | 1/16384, orientacja względem startu sesji |
+| 33 | float32 | `pressure_pa` | Pa |
 
-Parser: `lib/ble/protocol.ts`. Firmware: `Arduino/Server-ble/Server-ble.ino`. Zmiana układu próbki wymaga zmiany w obu miejscach i podbicia wersji protokołu.
+Bity statusu: `1` LOAD_OK, `2` IMU_OK, `4` BARO_OK, `8` LOAD_FRESH, `16` IMU_FRESH, `32` BARO_FRESH, `64` REF_OK, `128` SIMULATED. Czujnik bez bitu `*_OK` ma w aplikacji wartości `null`.
+
+ESP składa próbkę z okna 50 ms: IMU (100 Hz) i barometr (~26 Hz) są uśredniane, kwaternion to ostatni odczyt, a HX711 przy 10 SPS w co drugiej próbce powtarza poprzednią wartość (`LOAD_FRESH = 0`).
+
+Największa ramka ma 152 B, więc potrzebne jest MTU ≥ 155.
+
+Komendy: `START`, `STOP`, `TARE`, `RATE:<Hz>` (10–50, domyślnie 20), `SYNC`, `INFO`.
+Odpowiedzi tekstowe: `ACK:START:<znacznik>:<Hz>:<firmware>`, `ACK:STOP:<znacznik>:<wysłane>:<przepełnienia>`, `ACK:RATE:<Hz>`, `ACK:TARE`, `INFO:<protokół>:<Hz>:<firmware>`, `META:<n>`, `END` oraz:
+
+`CAL:<znacznik>:<t_ms>:<load_tare_raw>:<load_counts_per_n>:<p0_pa>:<ref_qw>:<ref_qx>:<ref_qy>:<ref_qz>:<temp_c>`
+
+– punkt odniesienia obowiązujący od `t_ms` (puste pole = nieznane). ESP wysyła go po `ACK:START` (tara, p0 i orientacja zerowa ze średniej z ostatniej sekundy), po `ACK:TARE` (nowe p0), po `INFO` i przed danymi `SYNC`. Aplikacja zapisuje go w `Kalibracje_sesji` i z niego liczy siłę i wysokość.
 
 ## Sesja pomiarowa i zdarzenia
 
-Jeden panel „Sesja pomiarowa”: „Rozpocznij sesję” wysyła `START` do ESP i zaczyna zapis, a przyciski zdarzeń działają tylko w trakcie sesji. „Zakończ sesję” wysyła `STOP` i domyka otwarte przedziały (np. trwający `rest`) w chwili zakończenia.
+Jeden panel „Sesja pomiarowa”: „Rozpocznij sesję” wysyła `START` do ESP i zaczyna zapis, a przyciski zdarzeń działają tylko w trakcie sesji. Przy starcie urządzenie powinno wisieć bez obciążenia liny i nieruchomo (tara i orientacja zerowa). „Zakończ sesję” wysyła `STOP` i domyka otwarte przedziały (np. trwający `rest`) w chwili zakończenia.
 
 Zdarzenia: punktowe `start`, `end`, `fall`, `anchor`, `shortRope`, `excessSlack`; przedziałowe `clip` (trwa, dopóki trzymasz przycisk), `block`, `rest` (start/koniec).
 
 ## Eksport sesji
 
-Folder `ropesync_<RRRRMMDD-GGMMSS>_<id>`. Oba pliki CSV mają **jedną oś czasu: milisekundy od startu sesji (zegar ESP)**.
+Folder `ropesync_<RRRRMMDD-GGMMSS>_<id>`. Oba pliki CSV mają **jedną oś czasu: milisekundy od startu sesji (zegar ESP)**. Pusta komórka = brak wartości.
 
 **samples.csv** – jeden wiersz na próbkę, posortowane po `seq`:
 
@@ -39,10 +61,17 @@ Folder `ropesync_<RRRRMMDD-GGMMSS>_<id>`. Oba pliki CSV mają **jedną oś czasu
 |---|---|
 | `seq` | numer próbki; luka w numerach = próbka zgubiona w transmisji |
 | `t_ms` | ms od startu sesji |
-| `alt_rel_m` | wysokość względem startu / TARE [m] |
+| `status` | maska bitów statusu (opis w meta.json) |
+| `load_raw` | surowy odczyt HX711 |
+| `load_fresh` | 1 = nowy odczyt HX711, 0 = powtórzona wartość |
+| `force_n` | (load_raw − tara) / skala [N]; puste bez kalibracji tensometru |
 | `ax_ms2`, `ay_ms2`, `az_ms2` | przyspieszenie w układzie czujnika, z grawitacją [m/s²] |
-| `qw`, `qx`, `qy`, `qz` | orientacja (kwaternion jednostkowy) |
-| `force_n` | siła z tensometru [N] |
+| `gx_dps`, `gy_dps`, `gz_dps` | prędkość kątowa w układzie czujnika [°/s] |
+| `qw`, `qx`, `qy`, `qz` | orientacja względem startu sesji (kwaternion jednostkowy) |
+| `pressure_pa` | ciśnienie [Pa] |
+| `alt_rel_m` | wysokość względem startu / ostatniego TARE [m] |
+
+`force_n` i `alt_rel_m` są liczone przy eksporcie z odniesienia obowiązującego w chwili próbki, więc po zmianie kalibracji wystarczy wyeksportować sesję ponownie.
 
 **events.csv**:
 
@@ -54,9 +83,11 @@ Folder `ropesync_<RRRRMMDD-GGMMSS>_<id>`. Oba pliki CSV mają **jedną oś czasu
 
 Żeby znaleźć dane z czasu zdarzenia, bierzesz wiersze samples.csv z `t_ms` od `t_start_ms` do `t_end_ms`.
 
-**meta.json** – źródło danych (`synthetic` / `sensor`, rozpoznawane po firmware `sim-*`), tryb (`live` / `sync`), godzina startu, częstotliwość, MTU, liczniki zgubionych próbek i duplikatów, jednostki.
+**meta.json** – źródło danych (`synthetic` / `sensor`, rozpoznawane po firmware `sim-*`), tryb (`live` / `sync`), wersja protokołu, godzina startu, częstotliwość, MTU, liczniki zgubionych próbek i duplikatów, lista odniesień (`calibrations`: tara, skala, p0, orientacja odniesienia, temperatura), opis bitów statusu i jednostki.
 
-W bazie telefonu zostają też dane diagnostyczne, których nie ma w CSV: surowe ciśnienie, czas odbioru każdej ramki BLE i czas telefonu dla zdarzeń.
+W bazie telefonu zostają też dane diagnostyczne, których nie ma w CSV: czas odbioru każdej ramki BLE i czas telefonu dla zdarzeń.
+
+Sesje nagrane protokołem v1 eksportują się dalej; kolumny, których v1 nie miał, są w nich puste.
 
 ## Wyrównanie czasu
 

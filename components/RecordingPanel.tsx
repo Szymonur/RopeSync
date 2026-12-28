@@ -4,8 +4,8 @@ import ThemedText from "./ThemedText";
 import ThemedButton from "./ThemedButton";
 import type { RecorderStats } from "../lib/recording/SessionRecorder";
 
-// Częstotliwości do testu przepustowości (ESP przyjmuje 10-200 Hz)
-const RATE_OPTIONS = [25, 50, 100, 200];
+// Częstotliwość próbek z ESP (firmware przyjmuje 10-50 Hz, domyślnie 20 Hz)
+const RATE_OPTIONS = [20];
 
 interface RecordingPanelProps {
     isRecording: boolean;

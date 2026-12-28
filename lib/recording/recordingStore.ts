@@ -1,7 +1,8 @@
 import type { SQLiteDatabase } from "expo-sqlite";
-import type { DeviceSample } from "../ble/protocol";
+import type { Calibration, DeviceSample } from "../ble/protocol";
+import type { DerivedValues } from "./derive";
 
-// Operacje SQLite na sesjach pomiarowych (tabele z migracji 9 w database/db.ts)
+// Operacje SQLite na sesjach pomiarowych (tabele z migracji 9 i 10 w database/db.ts)
 
 export type SessionMode = "live" | "sync";
 export type SessionSource = "synthetic" | "sensor";
@@ -27,6 +28,8 @@ export interface MeasurementSession {
     przepelnienia_urzadzenia: number | null;
     notatka: string | null;
     wyeksportowano_ms: number | null;
+    // Wersja protokołu BLE (null = sesje sprzed migracji 10, czyli v1)
+    protokol: number | null;
 }
 
 export interface SessionListItem extends MeasurementSession {
@@ -44,15 +47,21 @@ export interface SessionEvent {
     notatka: string | null;
 }
 
+// Kolumny status, load_raw, gx, gy, gz są puste w sesjach protokołu v1
 export interface SampleRow {
     seq: number;
     t_device_ms: number;
     t_rx_ms: number;
+    status: number | null;
+    load_raw: number | null;
     alt_rel_m: number | null;
     pressure_hpa: number | null;
     ax: number | null;
     ay: number | null;
     az: number | null;
+    gx: number | null;
+    gy: number | null;
+    gz: number | null;
     qw: number | null;
     qx: number | null;
     qy: number | null;
@@ -70,12 +79,27 @@ export interface SessionCounters {
 export interface BufferedSample {
     sample: DeviceSample;
     rxMs: number;
+    // Policzone przy odbiorze z odniesienia obowiązującego w tej chwili (eksport liczy je od nowa)
+    derived: DerivedValues;
+}
+
+export interface CalibrationRow {
+    t_device_ms: number;
+    t_rx_ms: number;
+    load_tare_raw: number | null;
+    load_counts_per_n: number | null;
+    p0_pa: number | null;
+    ref_qw: number | null;
+    ref_qx: number | null;
+    ref_qy: number | null;
+    ref_qz: number | null;
+    temp_c: number | null;
 }
 
 const SAMPLE_COLUMNS =
-    "id_sesji, seq, t_device_ms, t_rx_ms, alt_rel_m, pressure_hpa, ax, ay, az, qw, qx, qy, qz, force_n";
-const SAMPLE_PLACEHOLDER = "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
-// 200 wierszy * 14 kolumn = 2800 parametrów (limit SQLite to 32766)
+    "id_sesji, seq, t_device_ms, t_rx_ms, status, load_raw, alt_rel_m, pressure_hpa, ax, ay, az, gx, gy, gz, qw, qx, qy, qz, force_n";
+const SAMPLE_PLACEHOLDER = `(${SAMPLE_COLUMNS.split(",").map(() => "?").join(", ")})`;
+// 200 wierszy * 19 kolumn = 3800 parametrów (limit SQLite to 32766)
 const INSERT_CHUNK = 200;
 
 export async function createSession(
@@ -89,12 +113,13 @@ export async function createSession(
         firmware: string | null;
         sampleRateHz: number | null;
         mtu: number | null;
+        protocolVersion: number;
     },
 ): Promise<void> {
     await db.runAsync(
         `INSERT INTO Sesje_pomiarowe
-            (id_sesji, id_uzytkownika, tryb, zrodlo, status, rozpoczeto_ms, firmware, czestotliwosc_hz, mtu)
-         VALUES (?, ?, ?, ?, 'recording', ?, ?, ?, ?)`,
+            (id_sesji, id_uzytkownika, tryb, zrodlo, status, rozpoczeto_ms, firmware, czestotliwosc_hz, mtu, protokol)
+         VALUES (?, ?, ?, ?, 'recording', ?, ?, ?, ?, ?)`,
         [
             session.id,
             session.userId,
@@ -104,6 +129,7 @@ export async function createSession(
             session.firmware,
             session.sampleRateHz,
             session.mtu,
+            session.protocolVersion,
         ],
     );
 }
@@ -118,23 +144,28 @@ export async function insertSamples(
     let inserted = 0;
     for (let i = 0; i < rows.length; i += INSERT_CHUNK) {
         const part = rows.slice(i, i + INSERT_CHUNK);
-        const values: (string | number)[] = [];
-        for (const { sample: s, rxMs } of part) {
+        const values: (string | number | null)[] = [];
+        for (const { sample: s, rxMs, derived } of part) {
             values.push(
                 sessionId,
                 s.seq,
                 s.tDeviceMs,
                 rxMs,
-                s.altRelM,
-                s.pressureHpa,
+                s.status,
+                s.loadRaw,
+                derived.altRelM,
+                s.pressurePa === null ? null : s.pressurePa / 100,
                 s.ax,
                 s.ay,
                 s.az,
+                s.gx,
+                s.gy,
+                s.gz,
                 s.qw,
                 s.qx,
                 s.qy,
                 s.qz,
-                s.forceN,
+                derived.forceN,
             );
         }
         const result = await db.runAsync(
@@ -219,6 +250,42 @@ export async function markInterruptedSessions(db: SQLiteDatabase): Promise<void>
     );
 }
 
+// Punkt odniesienia z ESP (CAL) - przy tym samym t_device_ms nowszy zastępuje starszy
+export async function insertCalibration(
+    db: SQLiteDatabase,
+    sessionId: string,
+    cal: Calibration,
+    rxMs: number,
+): Promise<void> {
+    await db.runAsync(
+        `INSERT OR REPLACE INTO Kalibracje_sesji
+            (id_sesji, t_device_ms, t_rx_ms, load_tare_raw, load_counts_per_n, p0_pa,
+             ref_qw, ref_qx, ref_qy, ref_qz, temp_c)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+            sessionId,
+            cal.tDeviceMs,
+            rxMs,
+            cal.loadTareRaw,
+            cal.loadCountsPerN,
+            cal.p0Pa,
+            cal.refQw,
+            cal.refQx,
+            cal.refQy,
+            cal.refQz,
+            cal.temperatureC,
+        ],
+    );
+}
+
+export async function getSessionCalibrations(db: SQLiteDatabase, sessionId: string): Promise<CalibrationRow[]> {
+    return db.getAllAsync<CalibrationRow>(
+        `SELECT t_device_ms, t_rx_ms, load_tare_raw, load_counts_per_n, p0_pa, ref_qw, ref_qx, ref_qy, ref_qz, temp_c
+         FROM Kalibracje_sesji WHERE id_sesji = ? ORDER BY t_device_ms`,
+        [sessionId],
+    );
+}
+
 export async function insertEvent(db: SQLiteDatabase, event: SessionEvent): Promise<void> {
     await db.runAsync(
         `INSERT INTO Zdarzenia_sesji
@@ -286,7 +353,8 @@ export async function getSamplesAfter(
     limit: number,
 ): Promise<SampleRow[]> {
     return db.getAllAsync<SampleRow>(
-        `SELECT seq, t_device_ms, t_rx_ms, alt_rel_m, pressure_hpa, ax, ay, az, qw, qx, qy, qz, force_n
+        `SELECT seq, t_device_ms, t_rx_ms, status, load_raw, alt_rel_m, pressure_hpa,
+                ax, ay, az, gx, gy, gz, qw, qx, qy, qz, force_n
          FROM Probki_sesji
          WHERE id_sesji = ? AND seq > ?
          ORDER BY seq
@@ -337,6 +405,7 @@ export async function deleteSession(db: SQLiteDatabase, sessionId: string): Prom
     // połączenia z wyłączonymi kluczami obcymi
     await db.withTransactionAsync(async () => {
         await db.runAsync("DELETE FROM Probki_sesji WHERE id_sesji = ?", [sessionId]);
+        await db.runAsync("DELETE FROM Kalibracje_sesji WHERE id_sesji = ?", [sessionId]);
         await db.runAsync("DELETE FROM Zdarzenia_sesji WHERE id_sesji = ?", [sessionId]);
         await db.runAsync("DELETE FROM Sesje_pomiarowe WHERE id_sesji = ?", [sessionId]);
     });

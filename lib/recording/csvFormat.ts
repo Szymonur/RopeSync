@@ -1,22 +1,32 @@
 // Czyste funkcje formatujące eksport sesji (bez zależności od Expo - testowalne w Node)
 
-import type { MeasurementSession, SampleRow, SessionEvent } from "./recordingStore";
+import type { CalibrationRow, MeasurementSession, SampleRow, SessionEvent } from "./recordingStore";
+import { STATUS } from "../ble/protocol";
+import { altitudeFromPressure, calibrationLookup } from "./derive";
 
-export const EXPORT_SCHEMA_VERSION = 1;
+export const EXPORT_SCHEMA_VERSION = 2;
 
-// Jedna oś czasu w obu plikach: t_ms = milisekundy od startu sesji (zegar ESP)
+// Jedna oś czasu w obu plikach: t_ms = milisekundy od startu sesji (zegar ESP).
+// Pusta komórka = brak wartości (czujnik nie działał albo brak kalibracji).
 export const SAMPLES_CSV_COLUMNS = [
     "seq",
     "t_ms",
-    "alt_rel_m",
+    "status",
+    "load_raw",
+    "load_fresh",
+    "force_n",
     "ax_ms2",
     "ay_ms2",
     "az_ms2",
+    "gx_dps",
+    "gy_dps",
+    "gz_dps",
     "qw",
     "qx",
     "qy",
     "qz",
-    "force_n",
+    "pressure_pa",
+    "alt_rel_m",
 ] as const;
 
 export const EVENTS_CSV_COLUMNS = ["label", "t_start_ms", "t_end_ms"] as const;
@@ -36,21 +46,48 @@ export const csvField = (value: string | number | null | undefined): string => {
 
 export const samplesCsvHeader = (): string => SAMPLES_CSV_COLUMNS.join(",") + "\n";
 
-export const samplesToCsv = (rows: SampleRow[]): string => {
+// Siła i wysokość liczone od nowa z odniesienia obowiązującego w chwili próbki (CAL po TARE
+// zmienia p0 od swojego t_ms). Bez zapisanych odniesień (sesje v1) - wartości z bazy.
+export const samplesToCsv = (rows: SampleRow[], calibrations: CalibrationRow[] = []): string => {
+    const calAt = calibrationLookup(calibrations.map((c) => ({ ...c, tDeviceMs: c.t_device_ms })));
     let out = "";
     for (const r of rows) {
+        const cal = calAt(r.t_device_ms);
+        const pressurePa = r.pressure_hpa === null ? null : r.pressure_hpa * 100;
+        let force = r.force_n;
+        let alt = r.alt_rel_m;
+        if (cal) {
+            force =
+                r.load_raw !== null && cal.load_tare_raw !== null && cal.load_counts_per_n
+                    ? (r.load_raw - cal.load_tare_raw) / cal.load_counts_per_n
+                    : null;
+            alt = altitudeFromPressure(pressurePa, cal.p0_pa);
+        }
+        const loadFresh = r.status === null || r.load_raw === null ? "" : r.status & STATUS.LOAD_FRESH ? "1" : "0";
         out +=
             r.seq +
             "," +
             r.t_device_ms +
             "," +
-            formatNumber(r.alt_rel_m) +
+            (r.status ?? "") +
+            "," +
+            (r.load_raw ?? "") +
+            "," +
+            loadFresh +
+            "," +
+            formatNumber(force) +
             "," +
             formatNumber(r.ax) +
             "," +
             formatNumber(r.ay) +
             "," +
             formatNumber(r.az) +
+            "," +
+            formatNumber(r.gx) +
+            "," +
+            formatNumber(r.gy) +
+            "," +
+            formatNumber(r.gz) +
             "," +
             formatNumber(r.qw) +
             "," +
@@ -60,7 +97,9 @@ export const samplesToCsv = (rows: SampleRow[]): string => {
             "," +
             formatNumber(r.qz) +
             "," +
-            formatNumber(r.force_n) +
+            formatNumber(pressurePa === null ? null : Math.round(pressurePa * 100) / 100) +
+            "," +
+            formatNumber(alt === null ? null : Math.round(alt * 1000) / 1000) +
             "\n";
     }
     return out;
@@ -113,10 +152,11 @@ export const buildMeta = (input: {
     clock: ClockInfo;
     samples: { count: number; firstSeq: number | null; lastSeq: number | null };
     events: SessionEvent[];
+    calibrations: CalibrationRow[];
     appVersion: string | null;
     exportedAtMs: number;
 }) => {
-    const { session, clock, samples, events } = input;
+    const { session, clock, samples, events, calibrations } = input;
     const expectedFromSeq =
         samples.firstSeq !== null && samples.lastSeq !== null ? samples.lastSeq - samples.firstSeq + 1 : 0;
     return {
@@ -132,7 +172,7 @@ export const buildMeta = (input: {
             "t_ms w samples.csv oraz t_start_ms / t_end_ms w events.csv to milisekundy od startu sesji (zegar ESP).",
         device: {
             firmware: session.firmware,
-            protocol_version: 1,
+            protocol_version: session.protokol ?? 1,
             sample_rate_hz: session.czestotliwosc_hz,
             mtu: session.mtu,
             reported_sent_samples: session.wyslane_przez_urzadzenie,
@@ -157,6 +197,29 @@ export const buildMeta = (input: {
             duplicates: session.zduplikowane_probki,
             invalid_packets: session.bledne_ramki,
         },
+        // Punkty odniesienia z ESP: START sesji (t_ms = 0) i każde TARE
+        calibrations: calibrations.map((c) => ({
+            t_ms: c.t_device_ms,
+            load_tare_raw: c.load_tare_raw,
+            load_counts_per_n: c.load_counts_per_n,
+            p0_pa: c.p0_pa,
+            reference_quaternion:
+                c.ref_qw === null ? null : { w: c.ref_qw, x: c.ref_qx, y: c.ref_qy, z: c.ref_qz },
+            temperature_c: c.temp_c,
+        })),
+        status_bits: {
+            "1": "LOAD_OK - tensometr działa (load_raw ważne)",
+            "2": "IMU_OK - BNO055 działa (a, g, q ważne)",
+            "4": "BARO_OK - BMP280 działa (pressure_pa ważne)",
+            "8": "LOAD_FRESH - nowy odczyt HX711 w tej próbce; 0 = powtórzona poprzednia wartość",
+            "16": "IMU_FRESH - nowy odczyt IMU w oknie",
+            "32": "BARO_FRESH - nowy odczyt barometru w oknie",
+            "64": "REF_OK - kwaternion względem odniesienia z calibrations",
+            "128": "SIMULATED - dane z symulatora, nie z czujników",
+        },
+        sampling:
+            "Próbka co 1/sample_rate_hz s. Przyspieszenie, prędkość kątowa, ciśnienie i siła (gdy HX711 jest szybszy) " +
+            "to średnie z okna od poprzedniej próbki; kwaternion to ostatni odczyt w oknie.",
         events: {
             file: "events.csv",
             count: events.length,
@@ -165,12 +228,19 @@ export const buildMeta = (input: {
         },
         units: {
             t_ms: "ms od startu sesji",
-            alt_rel_m: "m względem startu sesji / TARE",
-            ax_ms2: "m/s^2, układ czujnika, z grawitacją",
-            ay_ms2: "m/s^2, układ czujnika, z grawitacją",
-            az_ms2: "m/s^2, układ czujnika, z grawitacją",
-            quaternion: "jednostkowy, kolejność w,x,y,z",
-            force_n: "N",
+            status: "maska bitów, patrz status_bits",
+            load_raw: "surowy odczyt HX711 (bez tary)",
+            load_fresh: "1 = nowy odczyt HX711, 0 = powtórzony",
+            force_n: "N = (load_raw - load_tare_raw) / load_counts_per_n; puste bez kalibracji tensometru",
+            ax_ms2: "m/s^2, układ czujnika, z grawitacją (rozdzielczość 0,01)",
+            ay_ms2: "m/s^2, układ czujnika, z grawitacją (rozdzielczość 0,01)",
+            az_ms2: "m/s^2, układ czujnika, z grawitacją (rozdzielczość 0,01)",
+            gx_dps: "deg/s, układ czujnika (rozdzielczość 1/16)",
+            gy_dps: "deg/s, układ czujnika (rozdzielczość 1/16)",
+            gz_dps: "deg/s, układ czujnika (rozdzielczość 1/16)",
+            quaternion: "jednostkowy, w,x,y,z, orientacja względem reference_quaternion (start sesji)",
+            pressure_pa: "Pa",
+            alt_rel_m: "m względem p0_pa obowiązującego odniesienia (start sesji / TARE)",
         },
         note: session.notatka,
         app_version: input.appVersion,

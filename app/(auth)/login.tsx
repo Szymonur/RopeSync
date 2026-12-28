@@ -15,6 +15,7 @@ import { useNetwork } from "../../contexts/NetworkContext";
 import { useSnackbar } from "../../contexts/SnackbarContext";
 
 import { useState } from "react";
+import { OFFLINE_TOKEN, OFFLINE_USER_ID, matchesOfflineAccount } from "../../lib/utils/offlineAccount";
 
 const Login = () => {
     const { login: authContextLogin } = useAuth();
@@ -30,6 +31,12 @@ const Login = () => {
     const [errorPassword, setErrorPassword] = useState("");
 
     const handleSubmit = async () => {
+        // Konto testowe offline (z .env) - bez sieci i bez backendu
+        if (matchesOfflineAccount(userLogin, userPassword.trim())) {
+            await authContextLogin(OFFLINE_TOKEN, OFFLINE_TOKEN, OFFLINE_USER_ID);
+            return;
+        }
+
         if (!isConnected) {
 			showSnackbar({
                 message: "Problemy z siecią, sprawdz swoje połączenie internetowe!",

@@ -11,6 +11,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import * as authStorage from "../lib/utils/authStorage";
 import { setAuthFailureHandler } from "../lib/api/client";
 import { API_URL } from "../lib/api/baseUrl";
+import { isOfflineSession } from "../lib/utils/offlineAccount";
 
 
 // 1. Definiujemy kształt danych w naszym kontekście
@@ -104,7 +105,7 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
         authStorage
             .getRefreshToken()
             .then((token) => {
-                if (!token) return;
+                if (!token || isOfflineSession(token)) return;
                 return fetch(`${API_URL}/auth/logout`, {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
@@ -131,10 +132,12 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
     // Serwer odrzucił refresh token -> wyloguj (RouteRedirects przeniesie na ekran logowania)
     useEffect(() => {
         setAuthFailureHandler(() => {
+            // Sesja offline nie ma tokenu na serwerze - odrzucenie przez backend jej nie kończy
+            if (isOfflineSession(refreshToken)) return;
             logout();
         });
         return () => setAuthFailureHandler(null);
-    }, [logout]);
+    }, [logout, refreshToken]);
 
     const value = useMemo(
         () => ({

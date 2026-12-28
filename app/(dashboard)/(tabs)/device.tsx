@@ -14,6 +14,10 @@ import RecordingSessionsList from "../../../components/RecordingSessionsList";
 import { useBLE } from "../../../lib/hooks/useBLE";
 import { useAddAscent } from "../../../lib/hooks/useAscents";
 import { useAuth } from "../../../contexts/AuthContext";
+import { STATUS, hasStatus } from "../../../lib/ble/protocol";
+
+// Wartość albo "—", gdy czujnik nie działa / brak kalibracji
+const fmt = (value: number | null, digits: number) => (value === null ? "—" : value.toFixed(digits));
 
 const DeviceScreen = () => {
     const { currentUserId: userId } = useAuth();
@@ -30,6 +34,7 @@ const DeviceScreen = () => {
         isSyncing,
         syncProgress,
         deviceRateHz,
+        firmware,
         mtu,
         invalidPackets,
         isRecording,
@@ -200,14 +205,31 @@ const DeviceScreen = () => {
                     <ThemedText style={styles.dataTitle}>
                         Dane na żywo ( {updateRate} Hz )
                     </ThemedText>
+                    <ThemedText style={styles.firmwareText}>
+                        Firmware: {firmware ?? "—"}
+                    </ThemedText>
+                    {(sensorData.simulated || firmware?.startsWith("sim")) && (
+                        <View style={styles.simBanner}>
+                            <ThemedText style={styles.simBannerText}>
+                                SYMULACJA – dane generowane, nie z czujników
+                            </ThemedText>
+                        </View>
+                    )}
+
+                    {/* Status czujników z bajtu statusu ostatniej próbki */}
+                    <View style={styles.statusRow}>
+                        <SensorChip label="Tensometr" ok={hasStatus(sensorData.status, STATUS.LOAD_OK)} />
+                        <SensorChip label="IMU" ok={hasStatus(sensorData.status, STATUS.IMU_OK)} />
+                        <SensorChip label="Barometr" ok={hasStatus(sensorData.status, STATUS.BARO_OK)} />
+                    </View>
 
                     <View style={styles.dataBox}>
                         <ThemedText style={styles.dataLabel}>Wysokość względem startu:</ThemedText>
                         <ThemedText style={[styles.dataValue, { color: "#E91E63", fontSize: 32 }]}>
-                            {sensorData.altitude.toFixed(2)} m
+                            {fmt(sensorData.altitude, 2)} m
                         </ThemedText>
                         <ThemedText style={styles.dataSubText}>
-                            Ciśnienie: {sensorData.pressure.toFixed(2)} hPa
+                            Ciśnienie: {fmt(sensorData.pressure, 2)} hPa
                         </ThemedText>
                         <ThemedButton onPress={resetAltitude} style={{ marginTop: 10, backgroundColor: "#555" }}>
                             <ThemedText style={{ fontSize: 12, color: "white", textAlign: "center" }}>
@@ -218,24 +240,36 @@ const DeviceScreen = () => {
 
                     <View style={styles.dataBox}>
                         <ThemedText style={styles.dataLabel}>Siła naciągu:</ThemedText>
-                        <ThemedText style={styles.dataValue}>{sensorData.force.toFixed(2)} N</ThemedText>
+                        <ThemedText style={styles.dataValue}>{fmt(sensorData.force, 1)} N</ThemedText>
+                        <ThemedText style={styles.dataSubText}>
+                            HX711 surowo: {sensorData.loadRaw ?? "—"} {sensorData.loadFresh ? "(nowy)" : "(powtórzony)"}
+                        </ThemedText>
+                        {sensorData.force === null && sensorData.loadRaw !== null && (
+                            <ThemedText style={styles.hintText}>
+                                Tensometr nieskalibrowany – zapisywany jest tylko surowy odczyt.
+                            </ThemedText>
+                        )}
                     </View>
 
                     <View style={styles.dataBox}>
                         <ThemedText style={styles.dataLabel}>Przyspieszenie [m/s²]:</ThemedText>
-                        <ThemedText style={styles.dataSubText}>X: {sensorData.ax.toFixed(3)}</ThemedText>
-                        <ThemedText style={styles.dataSubText}>Y: {sensorData.ay.toFixed(3)}</ThemedText>
-                        <ThemedText style={styles.dataSubText}>Z: {sensorData.az.toFixed(3)}</ThemedText>
+                        <ThemedText style={styles.dataSubText}>
+                            X: {fmt(sensorData.ax, 2)}  Y: {fmt(sensorData.ay, 2)}  Z: {fmt(sensorData.az, 2)}
+                        </ThemedText>
+                        <ThemedText style={[styles.dataLabel, { marginTop: 8 }]}>Prędkość kątowa [°/s]:</ThemedText>
+                        <ThemedText style={styles.dataSubText}>
+                            X: {fmt(sensorData.gx, 1)}  Y: {fmt(sensorData.gy, 1)}  Z: {fmt(sensorData.gz, 1)}
+                        </ThemedText>
                     </View>
 
                     <View style={styles.dataBox}>
-                        <ThemedText style={styles.dataLabel}>Kwaterniony:</ThemedText>
-                        <ThemedText style={styles.dataSubText}>W: {sensorData.qW.toFixed(3)}</ThemedText>
-                        <ThemedText style={styles.dataSubText}>X: {sensorData.qX.toFixed(3)}</ThemedText>
-                        <ThemedText style={styles.dataSubText}>Y: {sensorData.qY.toFixed(3)}</ThemedText>
-                        <ThemedText style={styles.dataSubText}>Z: {sensorData.qZ.toFixed(3)}</ThemedText>
+                        <ThemedText style={styles.dataLabel}>Orientacja względem startu (kwaternion):</ThemedText>
+                        <ThemedText style={styles.dataSubText}>W: {fmt(sensorData.qW, 3)}</ThemedText>
+                        <ThemedText style={styles.dataSubText}>X: {fmt(sensorData.qX, 3)}</ThemedText>
+                        <ThemedText style={styles.dataSubText}>Y: {fmt(sensorData.qY, 3)}</ThemedText>
+                        <ThemedText style={styles.dataSubText}>Z: {fmt(sensorData.qZ, 3)}</ThemedText>
                     </View>
-                    
+
                     <ThemedButton onPress={() => disconnectFromDevice()} style={{ backgroundColor: "#d32f2f" }}>
                         <ThemedText style={{ textAlign: "center", color: "white" }}>Rozłącz</ThemedText>
                     </ThemedButton>
@@ -247,6 +281,14 @@ const DeviceScreen = () => {
         </ThemedView>
     );
 };
+
+const SensorChip = ({ label, ok }: { label: string; ok: boolean }) => (
+    <View style={[styles.chip, { backgroundColor: ok ? "rgba(76,175,80,0.25)" : "rgba(244,67,54,0.25)" }]}>
+        <ThemedText style={styles.chipText}>
+            {ok ? "✓" : "✗"} {label}
+        </ThemedText>
+    </View>
+);
 
 export default DeviceScreen;
 
@@ -293,4 +335,18 @@ const styles = StyleSheet.create({
     dataLabel: { fontWeight: "bold", fontSize: 16, marginBottom: 5 },
     dataValue: { fontSize: 24, fontWeight: "bold", color: "#2196F3", textAlign: "center" },
     dataSubText: { fontSize: 16, fontFamily: "monospace", marginVertical: 2 },
+    hintText: { fontSize: 12, opacity: 0.7, marginTop: 4 },
+    firmwareText: { fontSize: 12, opacity: 0.7, textAlign: "center", marginTop: -10, marginBottom: 10 },
+    simBanner: {
+        padding: 8,
+        borderRadius: 8,
+        backgroundColor: "rgba(255, 152, 0, 0.25)",
+        borderWidth: 1,
+        borderColor: "#ff9800",
+        marginBottom: 10,
+    },
+    simBannerText: { textAlign: "center", fontWeight: "bold", fontSize: 13 },
+    statusRow: { flexDirection: "row", justifyContent: "space-between", gap: 6, marginBottom: 12 },
+    chip: { flex: 1, paddingVertical: 6, borderRadius: 8 },
+    chipText: { textAlign: "center", fontSize: 13 },
 });

@@ -119,6 +119,49 @@ const MIGRATIONS: {
             `);
         },
     },
+    {
+        // Protokół BLE v2: bajt statusu czujników, surowy odczyt tensometru, żyroskop,
+        // wersja protokołu sesji i punkty odniesienia z ESP (tara, p0, orientacja zerowa).
+        version: 10,
+        isApplied: async (db) =>
+            (await columnExists(db, "Probki_sesji", "status")) &&
+            (await columnExists(db, "Probki_sesji", "load_raw")) &&
+            (await columnExists(db, "Probki_sesji", "gz")) &&
+            (await columnExists(db, "Sesje_pomiarowe", "protokol")) &&
+            (await tableExists(db, "Kalibracje_sesji")),
+        up: async (db) => {
+            const newColumns: [string, string, string][] = [
+                ["Probki_sesji", "status", "INTEGER"],
+                ["Probki_sesji", "load_raw", "INTEGER"],
+                ["Probki_sesji", "gx", "REAL"],
+                ["Probki_sesji", "gy", "REAL"],
+                ["Probki_sesji", "gz", "REAL"],
+                ["Sesje_pomiarowe", "protokol", "INTEGER"],
+            ];
+            for (const [table, column, type] of newColumns) {
+                if (!(await columnExists(db, table, column))) {
+                    await db.execAsync(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
+                }
+            }
+            await db.execAsync(`
+                CREATE TABLE IF NOT EXISTS Kalibracje_sesji (
+                    id_sesji TEXT NOT NULL,
+                    t_device_ms INTEGER NOT NULL,
+                    t_rx_ms INTEGER NOT NULL,
+                    load_tare_raw INTEGER,
+                    load_counts_per_n REAL,
+                    p0_pa REAL,
+                    ref_qw REAL,
+                    ref_qx REAL,
+                    ref_qy REAL,
+                    ref_qz REAL,
+                    temp_c REAL,
+                    PRIMARY KEY (id_sesji, t_device_ms),
+                    FOREIGN KEY (id_sesji) REFERENCES Sesje_pomiarowe(id_sesji) ON DELETE CASCADE
+                ) WITHOUT ROWID;
+            `);
+        },
+    },
 ];
 
 async function runMigrations(db: SQLiteDatabase, fromVersion: number) {

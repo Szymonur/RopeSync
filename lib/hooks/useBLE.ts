@@ -11,27 +11,53 @@ import {
     BLE_CHARACTERISTIC_UUID,
 } from "../../constants/bluetooth";
 import { encodeToBase64, base64ToArrayBuffer } from "../utils/base64";
-import { DeviceMessage, REQUIRED_MTU, parseNotification } from "../ble/protocol";
+import { Calibration, DeviceMessage, REQUIRED_MTU, STATUS, parseNotification } from "../ble/protocol";
+import { deriveSample } from "../recording/derive";
 import { RecorderStats, getSessionRecorder } from "../recording/SessionRecorder";
 import { useAuth } from "../../contexts/AuthContext";
 import { RECORDING_SESSIONS_QUERY_KEY } from "./useRecordingSessions";
 
+// Ostatnia próbka do podglądu. null = czujnik nie działa / brak kalibracji.
 export interface SensorData {
     seq: number;
-    altitude: number;
-    pressure: number;
-    ax: number;
-    ay: number;
-    az: number;
-    qW: number;
-    qX: number;
-    qY: number;
-    qZ: number;
-    force: number;
+    status: number;
+    altitude: number | null;
+    pressure: number | null; // hPa
+    force: number | null; // N (null, gdy tensometr nieskalibrowany)
+    loadRaw: number | null;
+    loadFresh: boolean;
+    ax: number | null;
+    ay: number | null;
+    az: number | null;
+    gx: number | null;
+    gy: number | null;
+    gz: number | null;
+    qW: number | null;
+    qX: number | null;
+    qY: number | null;
+    qZ: number | null;
+    simulated: boolean;
 }
 
 const EMPTY_SENSOR_DATA: SensorData = {
-    seq: 0, altitude: 0, pressure: 0, ax: 0, ay: 0, az: 0, qW: 0, qX: 0, qY: 0, qZ: 0, force: 0,
+    seq: 0,
+    status: 0,
+    altitude: null,
+    pressure: null,
+    force: null,
+    loadRaw: null,
+    loadFresh: false,
+    ax: null,
+    ay: null,
+    az: null,
+    gx: null,
+    gy: null,
+    gz: null,
+    qW: null,
+    qX: null,
+    qY: null,
+    qZ: null,
+    simulated: false,
 };
 
 // Jeden BleManager na całą aplikację - kolejne instancje hooka nie tworzą nowych managerów
@@ -68,6 +94,7 @@ export const useBLE = () => {
     const [deviceRateHz, setDeviceRateHz] = useState<number | null>(null);
     const [mtu, setMtu] = useState<number | null>(null);
     const [invalidPackets, setInvalidPackets] = useState(0);
+    const [firmware, setFirmware] = useState<string | null>(null);
 
     // --- Synchronizacja (dane z pamięci ESP) ---
     const [isSyncing, setIsSyncing] = useState(false);
@@ -91,6 +118,8 @@ export const useBLE = () => {
     const pendingLiveStartRef = useRef(false);
     const mtuRef = useRef<number | null>(null);
     const firmwareRef = useRef<string | null>(null);
+    // Ostatnie odniesienie z ESP (CAL) - do podglądu wysokości i siły na żywo
+    const calibrationRef = useRef<Calibration | null>(null);
     const userIdRef = useRef<number | null>(null);
 
     useEffect(() => {
@@ -169,6 +198,7 @@ export const useBLE = () => {
             case "ackStart":
                 setDeviceRateHz(message.sampleRateHz);
                 firmwareRef.current = message.firmware;
+                setFirmware(message.firmware);
                 // Sesję zakładamy TU, synchronicznie: pierwsza ramka nowej sesji przychodzi zaraz po ACK
                 if (pendingLiveStartRef.current && !recorder.isRecording) {
                     pendingLiveStartRef.current = false;
@@ -190,6 +220,18 @@ export const useBLE = () => {
                 break;
             case "ackRate":
                 setDeviceRateHz(message.sampleRateHz);
+                break;
+            case "info":
+                setDeviceRateHz(message.sampleRateHz);
+                firmwareRef.current = message.firmware;
+                setFirmware(message.firmware);
+                break;
+            case "cal":
+                // Przychodzi zaraz po ACK:START / ACK:TARE / META, przed próbkami, których dotyczy
+                calibrationRef.current = message.calibration;
+                if (recorder.isRecording && recorder.acceptsSessionTag(message.calibration.sessionTag)) {
+                    recorder.setCalibration(message.calibration, Date.now());
+                }
                 break;
             case "meta":
                 syncTotalRef.current = message.totalRecords;
@@ -268,18 +310,26 @@ export const useBLE = () => {
 
         sampleCountRef.current += samples.length;
         const last = samples[samples.length - 1];
+        const derived = deriveSample(last, calibrationRef.current);
         latestSensorRef.current = {
             seq: last.seq,
-            altitude: last.altRelM,
-            pressure: last.pressureHpa,
+            status: last.status,
+            altitude: derived.altRelM,
+            pressure: last.pressurePa === null ? null : last.pressurePa / 100,
+            force: derived.forceN,
+            loadRaw: last.loadRaw,
+            loadFresh: (last.status & STATUS.LOAD_FRESH) !== 0,
             ax: last.ax,
             ay: last.ay,
             az: last.az,
+            gx: last.gx,
+            gy: last.gy,
+            gz: last.gz,
             qW: last.qw,
             qX: last.qx,
             qY: last.qy,
             qZ: last.qz,
-            force: last.forceN,
+            simulated: (last.status & STATUS.SIMULATED) !== 0,
         };
 
         if (recorder.activeMode === "live" && recorder.acceptsSessionTag(parsed.sessionTag)) {
@@ -304,6 +354,8 @@ export const useBLE = () => {
         setUpdateRate(0);
         setIsSyncing(false);
         setDeviceRateHz(null);
+        setFirmware(null);
+        calibrationRef.current = null;
     };
 
     // Przerwane połączenie: zamykamy otwartą sesję jako przerwaną (zapisane dane zostają)
@@ -354,7 +406,7 @@ export const useBLE = () => {
         try {
             const connected = await device.connect();
 
-            // Ramka z 5 próbkami ma 244 B - potrzebne MTU >= 247
+            // Największa ramka (SYNC, 4 próbki) ma 152 B - potrzebne MTU >= 155
             const withMtu = await manager.requestMTUForDevice(connected.id, 512);
             mtuRef.current = withMtu.mtu ?? null;
             setMtu(mtuRef.current);
@@ -389,6 +441,8 @@ export const useBLE = () => {
             });
 
             startStreamingData(discovered);
+            // Wersja firmware, częstotliwość i odniesienie do podglądu (starszy firmware nie odpowie)
+            sendData("INFO", { silent: true });
 
             if (mtuRef.current !== null && mtuRef.current < REQUIRED_MTU) {
                 Alert.alert(
@@ -438,7 +492,7 @@ export const useBLE = () => {
         }, 10000);
     };
 
-    const sendData = async (text: string): Promise<boolean> => {
+    const sendData = async (text: string, options: { silent?: boolean } = {}): Promise<boolean> => {
         const device = connectedDeviceRef.current;
         if (!device) return false;
         try {
@@ -449,6 +503,10 @@ export const useBLE = () => {
             );
             return true;
         } catch (error) {
+            if (options.silent) {
+                console.warn(`Nie udało się wysłać ${text}:`, error);
+                return false;
+            }
             console.error("Błąd wysyłania komendy:", error);
             Alert.alert("Błąd", "Nie udało się wysłać polecenia do ESP.");
             return false;
@@ -472,7 +530,7 @@ export const useBLE = () => {
                 pendingLiveStartRef.current = false;
                 Alert.alert(
                     "Brak odpowiedzi",
-                    "ESP nie potwierdziło rozpoczęcia sesji. Sprawdź, czy wgrany jest firmware z protokołem v1.",
+                    "ESP nie potwierdziło rozpoczęcia sesji. Sprawdź, czy wgrany jest firmware z protokołem v2 (IOT-climber).",
                 );
             }
         } finally {
@@ -570,6 +628,7 @@ export const useBLE = () => {
         isScanning,
         updateRate,
         deviceRateHz,
+        firmware,
         mtu,
         invalidPackets,
         connectedDevice,

@@ -16,6 +16,7 @@ import {
     getSampleStats,
     getSamplesAfter,
     getSession,
+    getSessionCalibrations,
     getSessionEvents,
     markExported,
 } from "./recordingStore";
@@ -42,7 +43,11 @@ export async function exportSession(db: SQLiteDatabase, sessionId: string): Prom
     if (!session) throw new Error("Nie znaleziono sesji.");
     if (session.status === "recording") throw new Error("Zakończ nagrywanie przed eksportem.");
 
-    const [stats, events] = await Promise.all([getSampleStats(db, sessionId), getSessionEvents(db, sessionId)]);
+    const [stats, events, calibrations] = await Promise.all([
+        getSampleStats(db, sessionId),
+        getSessionEvents(db, sessionId),
+        getSessionCalibrations(db, sessionId),
+    ]);
     const clock = resolveClock(session, stats.minRxDelayMs);
     const folderName = exportFolderName(session);
 
@@ -64,7 +69,7 @@ export async function exportSession(db: SQLiteDatabase, sessionId: string): Prom
         for (;;) {
             const rows = await getSamplesAfter(db, sessionId, afterSeq, SAMPLES_CHUNK);
             if (rows.length === 0) break;
-            handle.writeBytes(utf8Encode(samplesToCsv(rows)));
+            handle.writeBytes(utf8Encode(samplesToCsv(rows, calibrations)));
             written += rows.length;
             afterSeq = rows[rows.length - 1].seq;
         }
@@ -86,6 +91,7 @@ export async function exportSession(db: SQLiteDatabase, sessionId: string): Prom
                 clock,
                 samples: { count: written, firstSeq: stats.firstSeq, lastSeq: stats.lastSeq },
                 events,
+                calibrations,
                 appVersion: Constants.expoConfig?.version ?? null,
                 exportedAtMs,
             }),

@@ -1,34 +1,76 @@
-// Protokół BLE RopeSync v1 - musi zgadzać się z firmware ESP32 (Server-ble.ino).
+// Protokół BLE RopeSync v2 - musi zgadzać się z firmware ESP32 (IOT-climber/include/Protocol.h).
 //
-// Ramka binarna (pierwszy bajt < 0x20):
-//   [0] typ (0x01 na żywo, 0x02 synchronizacja), [1] wersja, [2] liczba próbek, [3] znacznik sesji
-//   [4..] próbki po 48 B, little-endian:
-//   uint32 seq, uint32 t_ms, float alt_rel, pressure, ax, ay, az, qw, qx, qy, qz, force
+// Ramka binarna (pierwszy bajt < 0x20), little-endian:
+//   [0] typ (0x01 na żywo, 0x02 synchronizacja), [1] wersja (2), [2] liczba próbek, [3] znacznik sesji
+//   [4..] próbki po 37 B, 20 Hz:
+//   uint32 seq, uint32 t_ms, uint8 status, int32 load_raw,
+//   int16 ax, ay, az [0.01 m/s^2], int16 gx, gy, gz [1/16 deg/s],
+//   int16 qw, qx, qy, qz [1/16384, orientacja względem odniesienia z CAL], float32 pressure_pa
 // Wiadomości tekstowe: ACK:START:<tag>:<Hz>:<fw>, ACK:STOP:<tag>:<wysłane>:<przepełnienia>,
-//   ACK:RATE:<Hz>, ACK:TARE, META:<n>, END
+//   ACK:RATE:<Hz>, ACK:TARE, INFO:<wersja>:<Hz>:<fw>, META:<n>, END,
+//   CAL:<tag>:<t_ms>:<load_tare_raw>:<load_counts_per_n>:<p0_pa>:<ref_qw>:<ref_qx>:<ref_qy>:<ref_qz>:<temp_c>
 
-export const PROTOCOL_VERSION = 1;
+export const PROTOCOL_VERSION = 2;
 export const PACKET_TYPE_LIVE = 0x01;
 export const PACKET_TYPE_SYNC = 0x02;
 export const PACKET_HEADER_SIZE = 4;
-export const SAMPLE_SIZE = 48;
-export const SAMPLES_PER_PACKET = 5;
-// Największa ramka to 4 + 5 * 48 = 244 B, więc potrzebne MTU >= 247
-export const REQUIRED_MTU = PACKET_HEADER_SIZE + SAMPLES_PER_PACKET * SAMPLE_SIZE + 3;
+export const SAMPLE_SIZE = 37;
+export const MAX_SAMPLES_PER_PACKET = 6;
+// Firmware wysyła na żywo po 2 próbki, w trybie SYNC po 4 (ramka 152 B) - potrzebne MTU >= 155
+export const DEVICE_MAX_SAMPLES_PER_PACKET = 4;
+export const REQUIRED_MTU = PACKET_HEADER_SIZE + DEVICE_MAX_SAMPLES_PER_PACKET * SAMPLE_SIZE + 3;
 
+// Skale wartości całkowitych (natywne jednostki BNO055)
+export const ACCEL_LSB_PER_MS2 = 100;
+export const GYRO_LSB_PER_DPS = 16;
+export const QUAT_LSB = 16384;
+
+// Bity bajtu statusu próbki
+export const STATUS = {
+    LOAD_OK: 1 << 0, // tensometr działa
+    IMU_OK: 1 << 1, // BNO055 działa
+    BARO_OK: 1 << 2, // BMP280 działa
+    LOAD_FRESH: 1 << 3, // nowy odczyt HX711 w tej próbce (0 = powtórzona poprzednia wartość)
+    IMU_FRESH: 1 << 4,
+    BARO_FRESH: 1 << 5,
+    REF_OK: 1 << 6, // kwaternion względny (ESP ma odniesienie)
+    SIMULATED: 1 << 7, // dane z symulatora, nie z czujników
+} as const;
+
+export const hasStatus = (status: number | null | undefined, bit: number): boolean =>
+    status !== null && status !== undefined && (status & bit) !== 0;
+
+// Wartości czujnika, którego bit *_OK jest wyzerowany, mają wartość null
 export interface DeviceSample {
     seq: number;
     tDeviceMs: number;
-    altRelM: number;
-    pressureHpa: number;
-    ax: number;
-    ay: number;
-    az: number;
-    qw: number;
-    qx: number;
-    qy: number;
-    qz: number;
-    forceN: number;
+    status: number;
+    loadRaw: number | null;
+    ax: number | null;
+    ay: number | null;
+    az: number | null;
+    gx: number | null;
+    gy: number | null;
+    gz: number | null;
+    qw: number | null;
+    qx: number | null;
+    qy: number | null;
+    qz: number | null;
+    pressurePa: number | null;
+}
+
+// Punkt odniesienia z ESP (raz na sesję + po każdym TARE). Pola null = nieznane.
+export interface Calibration {
+    sessionTag: number;
+    tDeviceMs: number;
+    loadTareRaw: number | null;
+    loadCountsPerN: number | null;
+    p0Pa: number | null;
+    refQw: number | null;
+    refQx: number | null;
+    refQy: number | null;
+    refQz: number | null;
+    temperatureC: number | null;
 }
 
 export type ParsedNotification =
@@ -46,6 +88,8 @@ export type DeviceMessage =
     | { type: "ackStop"; sessionTag: number; sentSamples: number; overruns: number }
     | { type: "ackRate"; sampleRateHz: number }
     | { type: "ackTare" }
+    | { type: "info"; protocolVersion: number; sampleRateHz: number; firmware: string }
+    | { type: "cal"; calibration: Calibration }
     | { type: "meta"; totalRecords: number }
     | { type: "end" }
     | { type: "unknown"; text: string };
@@ -53,6 +97,12 @@ export type DeviceMessage =
 const toInt = (value: string | undefined): number => {
     const parsed = Number.parseInt(value ?? "", 10);
     return Number.isFinite(parsed) ? parsed : 0;
+};
+
+const toOptNumber = (value: string | undefined): number | null => {
+    if (value === undefined || value.trim() === "") return null;
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? parsed : null;
 };
 
 export const parseDeviceMessage = (text: string): DeviceMessage => {
@@ -78,6 +128,31 @@ export const parseDeviceMessage = (text: string): DeviceMessage => {
             case "TARE":
                 return { type: "ackTare" };
         }
+    }
+    if (parts[0] === "INFO") {
+        return {
+            type: "info",
+            protocolVersion: toInt(parts[1]),
+            sampleRateHz: toInt(parts[2]),
+            firmware: parts.slice(3).join(":") || "unknown",
+        };
+    }
+    if (parts[0] === "CAL") {
+        return {
+            type: "cal",
+            calibration: {
+                sessionTag: toInt(parts[1]),
+                tDeviceMs: toInt(parts[2]),
+                loadTareRaw: toOptNumber(parts[3]),
+                loadCountsPerN: toOptNumber(parts[4]),
+                p0Pa: toOptNumber(parts[5]),
+                refQw: toOptNumber(parts[6]),
+                refQx: toOptNumber(parts[7]),
+                refQy: toOptNumber(parts[8]),
+                refQz: toOptNumber(parts[9]),
+                temperatureC: toOptNumber(parts[10]),
+            },
+        };
     }
     if (parts[0] === "META") return { type: "meta", totalRecords: toInt(parts[1]) };
     if (parts[0] === "END") return { type: "end" };
@@ -109,7 +184,14 @@ export const parseNotification = (bytes: Uint8Array): ParsedNotification => {
         return { kind: "invalid", reason: `nieznany typ ramki ${type}`, length: bytes.length };
     }
     if (version !== PROTOCOL_VERSION) {
-        return { kind: "invalid", reason: `nieobsługiwana wersja protokołu ${version}`, length: bytes.length };
+        return {
+            kind: "invalid",
+            reason: `nieobsługiwana wersja protokołu ${version} (aplikacja obsługuje v${PROTOCOL_VERSION})`,
+            length: bytes.length,
+        };
+    }
+    if (count === 0 || count > MAX_SAMPLES_PER_PACKET) {
+        return { kind: "invalid", reason: `niepoprawna liczba próbek ${count}`, length: bytes.length };
     }
     if (bytes.length !== PACKET_HEADER_SIZE + count * SAMPLE_SIZE) {
         // Najczęściej: MTU za małe i ramka została obcięta
@@ -120,19 +202,29 @@ export const parseNotification = (bytes: Uint8Array): ParsedNotification => {
     const samples: DeviceSample[] = new Array(count);
     for (let i = 0; i < count; i++) {
         const o = PACKET_HEADER_SIZE + i * SAMPLE_SIZE;
+        const status = view.getUint8(o + 8);
+        const loadOk = (status & STATUS.LOAD_OK) !== 0;
+        const imuOk = (status & STATUS.IMU_OK) !== 0;
+        const baroOk = (status & STATUS.BARO_OK) !== 0;
+        const acc = (offset: number) => (imuOk ? view.getInt16(o + offset, true) / ACCEL_LSB_PER_MS2 : null);
+        const gyr = (offset: number) => (imuOk ? view.getInt16(o + offset, true) / GYRO_LSB_PER_DPS : null);
+        const quat = (offset: number) => (imuOk ? view.getInt16(o + offset, true) / QUAT_LSB : null);
         samples[i] = {
             seq: view.getUint32(o, true),
             tDeviceMs: view.getUint32(o + 4, true),
-            altRelM: view.getFloat32(o + 8, true),
-            pressureHpa: view.getFloat32(o + 12, true),
-            ax: view.getFloat32(o + 16, true),
-            ay: view.getFloat32(o + 20, true),
-            az: view.getFloat32(o + 24, true),
-            qw: view.getFloat32(o + 28, true),
-            qx: view.getFloat32(o + 32, true),
-            qy: view.getFloat32(o + 36, true),
-            qz: view.getFloat32(o + 40, true),
-            forceN: view.getFloat32(o + 44, true),
+            status,
+            loadRaw: loadOk ? view.getInt32(o + 9, true) : null,
+            ax: acc(13),
+            ay: acc(15),
+            az: acc(17),
+            gx: gyr(19),
+            gy: gyr(21),
+            gz: gyr(23),
+            qw: quat(25),
+            qx: quat(27),
+            qy: quat(29),
+            qz: quat(31),
+            pressurePa: baroOk ? view.getFloat32(o + 33, true) : null,
         };
     }
 
