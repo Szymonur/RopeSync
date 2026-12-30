@@ -1,7 +1,8 @@
 import { SQLiteDatabase } from "expo-sqlite";
 import { LoginResponse, User } from '../../../types/user';
 import { ApiUserRepository } from "../api/ApiUserRepository";
-import { getCurrentUserId } from "../../../lib/utils/authStorage"
+import { getCurrentUserId, getRefreshToken } from "../../../lib/utils/authStorage"
+import { isOfflineSession, offlineProfile } from "../../../lib/utils/offlineAccount";
 
 // Znacznik wiersza-zaślepki tworzonego przez MobileAscentRepository.ensureUserRow
 export const LOCAL_USER_PLACEHOLDER = "local_placeholder";
@@ -50,6 +51,11 @@ export class MobileUserRepository extends ApiUserRepository {
     }
 
     async getCurrentUser(): Promise<User> {
+        // Konto testowe offline nie ma profilu na serwerze
+        if (isOfflineSession(await getRefreshToken())) {
+            return offlineProfile();
+        }
+
         const userId = await getCurrentUserId();
         if (!userId) {
             throw new Error("Brak identyfikatora zalogowanego użytkownika.");

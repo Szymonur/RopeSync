@@ -48,7 +48,7 @@ const Profile = () => {
         <ThemedView style={styles.container}>
             <Tabs.Screen
                 options={{
-                    headerTitle: userLoading ? "Profil" : `${user?.firstName} ${user?.lastName}`,
+                    headerTitle: user ? `${user.firstName} ${user.lastName}` : "Profil",
                     tabBarLabel: "Ty",
                     headerRight: () => (
                         <View style={{ flexDirection: "row", alignItems: "center" }}>

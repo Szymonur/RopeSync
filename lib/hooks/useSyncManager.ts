@@ -8,6 +8,7 @@ import { MobileAscentRepository } from "../../database/repositories/mobile/Ascen
 import { WebAscentRepository } from "../../database/repositories/web/AscentRepository";
 import { ApiRequestError } from "../../database/repositories/api/APIAscentRepository";
 import { syncCatalog } from "../../database/catalog/syncCatalog";
+import { isOfflineSession } from "../utils/offlineAccount";
 
 // Zapytania React Query oparte o lokalny katalog - do odświeżenia po jego podmianie
 const CATALOG_QUERY_KEYS = ["regions", "region", "sectors", "sector", "rocks", "rock", "routes", "route", "ascent-styles"];
@@ -22,13 +23,15 @@ const isPermanentError = (error: unknown): error is ApiRequestError => {
 export const useSyncManager = () => {
     const db = useSQLiteContext();
     const { isConnected, isInternetReachable } = useNetwork();
-    const { currentUserId } = useAuth();
+    const { currentUserId, refreshToken } = useAuth();
+    // Konto testowe offline nie ma danych na serwerze - nie synchronizujemy
+    const offline = isOfflineSession(refreshToken);
     const queryClient = useQueryClient();
     const isSyncing = useRef(false);
     const errorsResetForUser = useRef<number | null>(null);
 
     const syncAscents = useCallback(async () => {
-        if (!currentUserId || !isConnected || isSyncing.current) return;
+        if (!currentUserId || offline || !isConnected || isSyncing.current) return;
 
         const userId = Number(currentUserId);
         const repository = new MobileAscentRepository(db);
@@ -171,7 +174,7 @@ export const useSyncManager = () => {
             queryClient.invalidateQueries({ queryKey: ["ascents"] });
             queryClient.invalidateQueries({ queryKey: ["user-stats"] });
         }
-    }, [db, isConnected, currentUserId, queryClient]);
+    }, [db, isConnected, currentUserId, offline, queryClient]);
 
     // Synchronizacja po odzyskaniu sieci / potwierdzeniu dostępu do internetu / zalogowaniu
     useEffect(() => {

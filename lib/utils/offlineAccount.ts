@@ -18,3 +18,13 @@ export const matchesOfflineAccount = (login: string, password: string): boolean 
     offlineAccountEnabled && login.trim().toLowerCase() === offlineLogin.toLowerCase() && password === offlinePassword;
 
 export const isOfflineSession = (refreshToken: string | null | undefined): boolean => refreshToken === OFFLINE_TOKEN;
+
+// Profil konta offline - nie istnieje na serwerze, więc składamy go lokalnie
+export const offlineProfile = () => ({
+    userId: OFFLINE_USER_ID,
+    username: offlineLogin || "offline",
+    email: "",
+    firstName: "Konto",
+    lastName: "testowe",
+    isDeveloper: true,
+});

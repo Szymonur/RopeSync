@@ -9,7 +9,7 @@ import React, {
 } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import * as authStorage from "../lib/utils/authStorage";
-import { setAuthFailureHandler } from "../lib/api/client";
+import api, { setAuthFailureHandler } from "../lib/api/client";
 import { API_URL } from "../lib/api/baseUrl";
 import { isOfflineSession } from "../lib/utils/offlineAccount";
 
@@ -64,7 +64,8 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
                 const accessToken = await authStorage.getAccessToken();
                 const refreshToken = await authStorage.getRefreshToken();
                 const currentUserId = await authStorage.getCurrentUserId();
-                setIsDeveloper(await authStorage.getIsDeveloper());
+                // Sesja offline zawsze deweloperska; zwykła - zapisana flaga, odświeżana niżej z serwera
+                setIsDeveloper(isOfflineSession(refreshToken) || (await authStorage.getIsDeveloper()));
 
                 if (accessToken) {
                     setAccessToken(accessToken);
@@ -138,6 +139,24 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
             console.error("Błąd podczas usuwania danych autoryzacji:", e);
         }
     }, [queryClient]);
+
+    // Flaga konta deweloperskiego może się zmienić na serwerze (albo sesja sprzed jej wprowadzenia
+    // nie ma jej zapisanej) - po starcie aplikacji odświeżamy ją z /users/me (bez sieci zostaje zapisana)
+    useEffect(() => {
+        if (isLoading || !refreshToken || isOfflineSession(refreshToken)) return;
+        let cancelled = false;
+        api.get<{ user: { isDeveloper?: boolean } }>("/users/me")
+            .then(({ data }) => {
+                const developer = data?.user?.isDeveloper === true;
+                if (cancelled) return;
+                setIsDeveloper(developer);
+                authStorage.saveIsDeveloper(developer).catch(() => undefined);
+            })
+            .catch(() => undefined);
+        return () => {
+            cancelled = true;
+        };
+    }, [isLoading, refreshToken]);
 
     // Serwer odrzucił refresh token -> wyloguj (RouteRedirects przeniesie na ekran logowania)
     useEffect(() => {
