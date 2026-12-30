@@ -12,6 +12,8 @@ export interface Region {
     szerokosc_geograficzna: number;
     dlugosc_geograficzna: number;
     kraj?: string;
+    // Sztuczna ścianka (1 / true) - drogi tylko typu Sport, dodawane bez wyboru sektora i skały
+    czy_sztuczny?: number | boolean;
 }
 
 export interface Rock {

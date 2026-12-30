@@ -533,3 +533,27 @@ export async function deleteSession(db: SQLiteDatabase, sessionId: string): Prom
         await db.runAsync("DELETE FROM Sesje_pomiarowe WHERE id_sesji = ?", [sessionId]);
     });
 }
+
+// --- Stan sesji z urządzenia asekurującego (zwykły widok: zapisana jako przejście / odrzucona) ---
+
+export type DeviceSessionState = "zapisana" | "odrzucona";
+
+export async function setDeviceSessionState(
+    db: SQLiteDatabase,
+    deviceUid: string,
+    state: DeviceSessionState,
+    ascentId: string | null = null,
+): Promise<void> {
+    await db.runAsync(
+        `INSERT INTO Sesje_urzadzenia_stan (id_urzadzenia, stan, id_przejscia, zmieniono_ms) VALUES (?, ?, ?, ?)
+         ON CONFLICT (id_urzadzenia) DO UPDATE SET stan = excluded.stan, id_przejscia = excluded.id_przejscia, zmieniono_ms = excluded.zmieniono_ms`,
+        [deviceUid, state, ascentId, Date.now()],
+    );
+}
+
+export async function getDeviceSessionStates(db: SQLiteDatabase): Promise<Map<string, DeviceSessionState>> {
+    const rows = await db.getAllAsync<{ id_urzadzenia: string; stan: DeviceSessionState }>(
+        "SELECT id_urzadzenia, stan FROM Sesje_urzadzenia_stan",
+    );
+    return new Map(rows.map((r) => [r.id_urzadzenia, r.stan]));
+}

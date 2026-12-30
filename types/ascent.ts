@@ -1,3 +1,17 @@
+// Podsumowanie sesji pomiarowej z urządzenia (Pomiary_wyciagow), zapisywane razem z przejściem
+export interface Measurement {
+    id_sesji: string;
+    id_urzadzenia: string | null;
+    start_pomiaru: string;
+    koniec_pomiaru: string;
+    max_wysokosc: number | null;
+    min_wysokosc: number | null;
+    max_sila: number | null;
+    liczba_zdarzen: number;
+    utracone_proc: number | null;
+    oprogramowanie: string | null;
+}
+
 export interface Ascent {
     id_przejscia: string;
     data: string;
@@ -16,6 +30,8 @@ export interface Ascent {
 	imie?: string;
 	nazwisko?: string;
 	username?: string;
+    // Tylko przejścia z urządzenia RopeSync
+    pomiar?: Measurement | null;
 }
 
 export interface AscenFeedItem extends Ascent {

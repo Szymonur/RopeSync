@@ -1,6 +1,7 @@
 import api from "../../../lib/api/client";
 import { IRouteRepository } from "../interfaces/IRouteRepository";
-import { RouteListItem, RouteFilters, RouteDetails } from '../../../types/route';
+import { RouteListItem, RouteFilters, RouteDetails, NewRouteInput, CreatedRoute, GradeOption } from '../../../types/route';
+import { ApiRequestError } from "./APIAscentRepository";
 
 
 export class ApiRouteRepository implements IRouteRepository {
@@ -51,4 +52,21 @@ export class ApiRouteRepository implements IRouteRepository {
         }
     }
 
+
+    async createRoute(input: NewRouteInput, _userId: number): Promise<CreatedRoute> {
+        try {
+            const response = await api.post<{ route: CreatedRoute & { id_skaly: number } }>(`/routes`, input);
+            return response.data.route;
+        } catch (error: any) {
+            if (error.response) {
+                throw new ApiRequestError(error.response.data?.message || "Nie udało się dodać drogi.", error.response.status);
+            }
+            throw new Error("Problem z połączeniem sieciowym.");
+        }
+    }
+
+    async getGrades(signal?: AbortSignal): Promise<GradeOption[]> {
+        const response = await api.get<{ rope: GradeOption[] }>(`/dictionaries/grades`, { signal });
+        return response.data.rope;
+    }
 }

@@ -205,6 +205,58 @@ const MIGRATIONS: {
             `);
         },
     },
+    {
+        // Drogi dodawane przez użytkownika (także offline), sztuczne ścianki, podsumowania pomiarów
+        // z urządzenia i stan sesji z urządzenia (zapisana jako przejście / odrzucona).
+        version: 12,
+        isApplied: async (db) =>
+            (await columnExists(db, "Rejony", "czy_sztuczny")) &&
+            (await columnExists(db, "Drogi", "synced")) &&
+            (await columnExists(db, "Pomiary_wyciagow", "liczba_zdarzen")) &&
+            (await tableExists(db, "Sesje_urzadzenia_stan")),
+        up: async (db) => {
+            const newColumns: [string, string, string][] = [
+                ["Rejony", "czy_sztuczny", "INTEGER NOT NULL DEFAULT 0"],
+                ["Drogi", "id_autora", "INTEGER"],
+                // 0 = droga dodana na telefonie, czeka na wysłanie na serwer (POST /routes)
+                ["Drogi", "synced", "INTEGER NOT NULL DEFAULT 1"],
+                ["Drogi", "sync_error", "TEXT"],
+            ];
+            for (const [table, column, type] of newColumns) {
+                if (!(await columnExists(db, table, column))) {
+                    await db.execAsync(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
+                }
+            }
+            // Tabela pomiarów nie była dotąd używana, a jej kolumny NOT NULL nie pozwalały zapisać sesji
+            // bez barometru lub tensometru - tworzymy ją od nowa w układzie zgodnym z serwerem (migracja 004)
+            await db.execAsync(`
+                DROP TABLE IF EXISTS Pomiary_wyciagow;
+                CREATE TABLE Pomiary_wyciagow (
+                    id_sesji TEXT PRIMARY KEY,
+                    id_urzadzenia TEXT,
+                    start_pomiaru TEXT NOT NULL,
+                    koniec_pomiaru TEXT NOT NULL,
+                    max_wysokosc REAL,
+                    min_wysokosc REAL,
+                    max_sila REAL,
+                    liczba_zdarzen INTEGER NOT NULL DEFAULT 0,
+                    utracone_proc REAL,
+                    oprogramowanie TEXT,
+                    id_przejscia TEXT NOT NULL UNIQUE,
+                    FOREIGN KEY (id_przejscia) REFERENCES Przejscia(id_przejscia) ON DELETE CASCADE
+                );
+
+                CREATE TABLE IF NOT EXISTS Sesje_urzadzenia_stan (
+                    id_urzadzenia TEXT PRIMARY KEY,
+                    stan TEXT NOT NULL CHECK (stan IN ('zapisana', 'odrzucona')),
+                    id_przejscia TEXT,
+                    zmieniono_ms INTEGER NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_drogi_niewyslane ON Drogi(synced) WHERE synced = 0;
+            `);
+        },
+    },
 ];
 
 async function runMigrations(db: SQLiteDatabase, fromVersion: number) {

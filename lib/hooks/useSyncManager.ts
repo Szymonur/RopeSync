@@ -5,13 +5,14 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useNetwork } from "../../contexts/NetworkContext";
 import { useAuth } from "../../contexts/AuthContext";
 import { MobileAscentRepository } from "../../database/repositories/mobile/AscentRepository";
+import { MobileRouteRepository } from "../../database/repositories/mobile/RouteRepository";
 import { WebAscentRepository } from "../../database/repositories/web/AscentRepository";
 import { ApiRequestError } from "../../database/repositories/api/APIAscentRepository";
 import { syncCatalog } from "../../database/catalog/syncCatalog";
 import { isOfflineSession } from "../utils/offlineAccount";
 
 // Zapytania React Query oparte o lokalny katalog - do odświeżenia po jego podmianie
-const CATALOG_QUERY_KEYS = ["regions", "region", "sectors", "sector", "rocks", "rock", "routes", "route", "ascent-styles"];
+const CATALOG_QUERY_KEYS = ["regions", "region", "sectors", "sector", "rocks", "rock", "routes", "route", "ascent-styles", "route-grades"];
 
 // 4xx (poza autoryzacją, timeoutem i limitem zapytań) oznacza, że ponawianie nic nie zmieni
 const isPermanentError = (error: unknown): error is ApiRequestError => {
@@ -56,6 +57,14 @@ export const useSyncManager = () => {
                 console.error("Błąd podczas synchronizacji katalogu:", error);
             }
 
+            // 0b. Drogi dodane offline - przed przejściami, bo serwer przyjmie przejście tylko do znanej drogi
+            try {
+                const sentRoutes = await new MobileRouteRepository(db).pushPendingRoutes();
+                if (sentRoutes > 0) catalogChanged = true;
+            } catch (error) {
+                console.error("Błąd podczas wysyłania nowych dróg:", error);
+            }
+
             // 1. Synchronizacja USUWANIA
             const deletions = await repository.getUnsyncedDeletions(userId);
             for (const ascent of deletions) {
@@ -84,6 +93,7 @@ export const useSyncManager = () => {
                         timeline_data: ascent.timeline_data ?? {},
                         notatka: ascent.notatka,
                         nazwa_stylu: ascent.nazwa_stylu,
+                        pomiar: ascent.pomiar ?? null,
                     });
 
                     await repository.markAsSynced(ascent.id_przejscia);

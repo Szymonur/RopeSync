@@ -31,6 +31,11 @@ import { useAuth } from "../contexts/AuthContext";
 import { useNetwork } from "../contexts/NetworkContext";
 
 import Ionicons from "@expo/vector-icons/Ionicons";
+import NewRouteForm from "./NewRouteForm";
+import HeightlineChart from "./HeightlineChart";
+import { allowedStyles, countEvents, TimelineV2 } from "../lib/recording/heightline";
+import type { Measurement } from "../types/ascent";
+import type { CreatedRoute } from "../types/route";
 
 export interface ManualAscentFormValues {
     data: string;
@@ -45,6 +50,9 @@ interface ManualAscentFormModalProps {
     onSuccess?: () => void;
     preselectedRouteId?: string;
     hideRouteSearch?: boolean;
+    // Przejście z urządzenia RopeSync: przebieg (Heightline v2) i podsumowanie pomiaru zapisywane razem z nim
+    deviceAscent?: { timeline: TimelineV2; measurement: Measurement; date: string };
+    onSaved?: (ascentId: string) => void;
 }
 
 const getToday = () => new Date().toISOString().split("T")[0];
@@ -64,13 +72,20 @@ const ManualAscentFormModal = ({
     onSuccess,
     preselectedRouteId,
     hideRouteSearch,
+    deviceAscent,
+    onSaved,
 }: ManualAscentFormModalProps) => {
     const { colorScheme } = useTheme();
     const theme = Colors[colorScheme];
     const { currentUserId: userId } = useAuth();
     const { showSnackbar } = useSnackbar();
 
-    const { data: stylesList = [] } = useAscentStyles();
+    const { data: allStyles = [] } = useAscentStyles();
+    // Odpadnięcie lub blok z urządzenia wyklucza OS, Flash i RP
+    const stylesList = useMemo(() => {
+        const names = allowedStyles(allStyles.map((s) => s.nazwa_stylu), deviceAscent?.timeline);
+        return allStyles.filter((s) => names.includes(s.nazwa_stylu));
+    }, [allStyles, deviceAscent]);
     const addAscentMutation = useAddAscent();
 
     const [data, setData] = useState(getToday());
@@ -92,6 +107,20 @@ const ManualAscentFormModal = ({
     );
 
     const [routeFilterError, setRouteFilterError] = useState("");
+    const [showNewRoute, setShowNewRoute] = useState(false);
+    const [createdRoute, setCreatedRoute] = useState<CreatedRoute | null>(null);
+
+    // Przejście z urządzenia: data z sesji
+    useEffect(() => {
+        if (visible && deviceAscent) setData(deviceAscent.date);
+    }, [visible, deviceAscent]);
+
+    // Wybrany styl musi być dozwolony (np. po odpadnięciu RP znika z listy)
+    useEffect(() => {
+        if (stylesList.length > 0 && !stylesList.some((s) => s.nazwa_stylu === ascentStyle)) {
+            setAscentStyle(stylesList.some((s) => s.nazwa_stylu === "RP") ? "RP" : stylesList[0].nazwa_stylu);
+        }
+    }, [stylesList, ascentStyle]);
     const [keyboardHeight, setKeyboardHeight] = useState(0);
 
     useEffect(() => {
@@ -131,10 +160,14 @@ const ManualAscentFormModal = ({
         }
     }, [debouncedRouteFilter]);
 
-    const selectedRoute = useMemo(
-        () => routes.find((route) => route.id_drogi === selectedRouteId),
-        [routes, selectedRouteId],
-    );
+    const selectedRoute = useMemo(() => {
+        const fromList = routes.find((route) => route.id_drogi === selectedRouteId);
+        if (fromList) return fromList;
+        if (createdRoute && createdRoute.id_drogi === selectedRouteId) {
+            return { ...createdRoute, nazwa_rejonu: createdRoute.nazwa_skaly };
+        }
+        return undefined;
+    }, [routes, selectedRouteId, createdRoute]);
 
     const canSubmit = useMemo(
         () =>
@@ -150,15 +183,19 @@ const ManualAscentFormModal = ({
         setRouteFilter("");
         setSelectedRouteId(preselectedRouteId || "");
         setAscentStyle("RP");
+        setShowNewRoute(false);
+        setCreatedRoute(null);
     };
 
     const handleSubmit = async () => {
         if (!canSubmit || !userId) return;
 
         try {
+            const ascentId = randomUUID();
             await addAscentMutation.mutateAsync({
-                id_przejscia: randomUUID(),
-                timeline_data: {},
+                id_przejscia: ascentId,
+                timeline_data: deviceAscent?.timeline ?? {},
+                pomiar: deviceAscent?.measurement ?? null,
                 data: data.trim(),
                 id_drogi: selectedRouteId,
                 notatka: note.trim(),
@@ -167,6 +204,7 @@ const ManualAscentFormModal = ({
                 synced: 0,
             });
 
+            if (onSaved) onSaved(ascentId);
             if (onSuccess) onSuccess();
             onClose();
 
@@ -203,7 +241,7 @@ return (
                 >
                     <View style={styles.header}>
                         <ThemedText style={styles.title}>
-                            Dodaj przejście
+                            {deviceAscent ? "Zapisz przejście z urządzenia" : "Dodaj przejście"}
                         </ThemedText>
                         <TouchableOpacity onPress={onClose} style={styles.closeButton}>
                             <Ionicons name="close" size={28} color={theme.iconColour} />
@@ -214,6 +252,16 @@ return (
                         showsVerticalScrollIndicator={false}
                         keyboardShouldPersistTaps="handled"
                     >
+                        {deviceAscent && (
+                            <View style={styles.deviceSummary}>
+                                <HeightlineChart timeline={deviceAscent.timeline} height={130} />
+                                <ThemedText style={styles.selectedHint}>
+                                    {deviceAscent.timeline.routeLengthM !== null ? `${deviceAscent.timeline.routeLengthM.toFixed(1)} m · ` : ""}
+                                    wpinki: {countEvents(deviceAscent.timeline.events).clip} · odpadnięcia: {countEvents(deviceAscent.timeline.events).fall} · bloki: {countEvents(deviceAscent.timeline.events).block}
+                                </ThemedText>
+                            </View>
+                        )}
+
                         {/* KONTENER DZIELĄCY EKRAN NA KOLUMNY (TYLKO WEB) */}
                         <View style={isWeb ? styles.webRowContainer : undefined}>
                             
@@ -290,6 +338,24 @@ return (
                                                 })
                                             )}
                                         </ScrollView>
+
+                                        {showNewRoute ? (
+                                            <NewRouteForm
+                                                initialName={routeFilter.trim()}
+                                                defaultPlace={deviceAscent ? "gym" : "rock"}
+                                                onCancel={() => setShowNewRoute(false)}
+                                                onCreated={(route) => {
+                                                    setCreatedRoute(route);
+                                                    setSelectedRouteId(route.id_drogi);
+                                                    setShowNewRoute(false);
+                                                }}
+                                            />
+                                        ) : (
+                                            <TouchableOpacity onPress={() => setShowNewRoute(true)} style={styles.newRouteLink}>
+                                                <Ionicons name="add-circle-outline" size={18} color={theme.iconColourFocused} />
+                                                <ThemedText style={{ fontWeight: "700" }}>Nie ma drogi na liście? Dodaj nową</ThemedText>
+                                            </TouchableOpacity>
+                                        )}
                                     </>
                                 )}
 
@@ -447,5 +513,15 @@ const styles = StyleSheet.create({
     },
 	selectedGrade: {
 		textTransform: "uppercase",
-	}
+	},
+    deviceSummary: {
+        marginBottom: 12,
+        gap: 6,
+    },
+    newRouteLink: {
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 6,
+        paddingVertical: 10,
+    },
 });

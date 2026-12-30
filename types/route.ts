@@ -31,3 +31,29 @@ export interface RouteFilters {
     typ_drogi?: string;
 	id_sektoru?: number;
 }
+// Nowa droga dodawana przez użytkownika (POST /routes). Dokładnie jedno z: id_skaly, id_rejonu (ścianka).
+export interface NewRouteInput {
+    nazwa_drogi: string;
+    typ_drogi: "Sport" | "Trad" | "Mixed trad";
+    id_skaly?: number;
+    id_rejonu?: number;
+    wycena: string; // klucz Skale_linowe.francuska
+    dlugosc_drogi?: number | null;
+    opis?: string | null;
+    // ID wyliczone przez telefon (serwer sprawdza, czy się zgadza)
+    id_drogi?: string;
+}
+
+export interface CreatedRoute {
+    id_drogi: string;
+    nazwa_drogi: string;
+    typ_drogi: string;
+    nazwa_skaly: string;
+    wycena: string; // etykieta do wyświetlenia (Kurtyka)
+}
+
+export interface GradeOption {
+    francuska: string;
+    kurtyki: string;
+    yds: string;
+}

@@ -1,6 +1,7 @@
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRepositories } from "../../contexts/RepositoryContext";
-import { RouteFilters } from "../../types/route";
+import { NewRouteInput, RouteFilters } from "../../types/route";
+import { useAuth } from "../../contexts/AuthContext";
 
 export const useRoutes = (filters?: RouteFilters, options?: { enabled?: boolean }) => {
     const { routeRepository } = useRepositories();
@@ -44,5 +45,29 @@ export const useSearchRoutes = (query: string, options?: { enabled?: boolean }) 
         queryFn: ({ signal }) => routeRepository.searchRoutes(query, signal),
         enabled: query.length > 0 && (options?.enabled !== false),
         ...options,
+    });
+};
+
+// Wyceny do wyboru przy dodawaniu drogi (skala francuska + Kurtyka)
+export const useGrades = (options?: { enabled?: boolean }) => {
+    const { routeRepository } = useRepositories();
+    return useQuery({
+        queryKey: ["route-grades"],
+        queryFn: ({ signal }) => routeRepository.getGrades(signal),
+        staleTime: 1000 * 60 * 60,
+        enabled: options?.enabled ?? true,
+    });
+};
+
+export const useCreateRoute = () => {
+    const { routeRepository } = useRepositories();
+    const { currentUserId } = useAuth();
+    const queryClient = useQueryClient();
+    return useMutation({
+        mutationFn: (input: NewRouteInput) => routeRepository.createRoute(input, Number(currentUserId)),
+        onSuccess: () => {
+            queryClient.invalidateQueries({ queryKey: ["routes"] });
+            queryClient.invalidateQueries({ queryKey: ["route"] });
+        },
     });
 };

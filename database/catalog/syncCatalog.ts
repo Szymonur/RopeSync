@@ -1,30 +1,39 @@
 import type { SQLiteDatabase } from "expo-sqlite";
 import api from "../../lib/api/client";
-import { applyCatalog, CatalogTables, CATALOG_VERSION_KEY } from "./applyCatalog";
+import {
+    applyCatalogDelta,
+    applyFullCatalog,
+    CATALOG_CURSOR_KEY,
+    CatalogDeleted,
+    CatalogTables,
+} from "./applyCatalog";
 
 interface CatalogResponse {
-    version: string;
-    changed: boolean;
+    mode: "full" | "delta" | "unchanged";
+    version?: string;
+    cursor?: string;
     tables?: CatalogTables;
+    deleted?: CatalogDeleted;
 }
 
 // Pobranie całego katalogu może potrwać dłużej niż zwykłe zapytanie
 const CATALOG_TIMEOUT_MS = 60000;
 
-// Sprawdza wersję katalogu na serwerze i - jeśli się zmieniła - podmienia lokalny katalog.
-// Zwraca true, gdy lokalne dane katalogu zostały zmienione.
+// Synchronizacja katalogu (rejony, sektory, skały, drogi, słowniki) z serwerem.
+// Pierwszy raz - pełny katalog; potem tylko różnica od kursora (GET /sync/catalog?since=).
 // Seed z bundla zostaje "pierwszą paczką": aplikacja działa od razu, a katalog dociąga się przy pierwszej sieci.
+// Zwraca true, gdy lokalne dane katalogu się zmieniły.
 export async function syncCatalog(db: SQLiteDatabase): Promise<boolean> {
     const row = await db.getFirstAsync<{ value: string | null }>(
         "SELECT value FROM sync_state WHERE key = ?",
-        [CATALOG_VERSION_KEY],
+        [CATALOG_CURSOR_KEY],
     );
-    const localVersion = row?.value ?? null;
+    const cursor = row?.value ?? null;
 
     let data: CatalogResponse;
     try {
         const response = await api.get<CatalogResponse>("/sync/catalog", {
-            params: localVersion ? { version: localVersion } : undefined,
+            params: cursor ? { since: cursor } : undefined,
             timeout: CATALOG_TIMEOUT_MS,
         });
         data = response.data;
@@ -34,8 +43,10 @@ export async function syncCatalog(db: SQLiteDatabase): Promise<boolean> {
         throw error;
     }
 
-    if (!data || typeof data.version !== "string" || !data.changed || !data.tables) {
-        return false;
+    if (!data?.tables || !data.cursor) return false;
+
+    if (data.mode === "delta") {
+        return (await applyCatalogDelta(db, data.tables, data.deleted ?? {}, data.cursor)) > 0;
     }
 
     // Zabezpieczenie: pusty katalog na serwerze nie może wyczyścić katalogu w telefonie
@@ -44,7 +55,6 @@ export async function syncCatalog(db: SQLiteDatabase): Promise<boolean> {
         console.warn("Katalog: serwer zwrócił pusty katalog dróg - pomijam podmianę.");
         return false;
     }
-
-    await applyCatalog(db, data.tables, data.version);
+    await applyFullCatalog(db, data.tables, data.version ?? null, data.cursor);
     return true;
 }

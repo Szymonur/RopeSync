@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
-import { StyleSheet, View } from "react-native";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Alert, StyleSheet, TouchableOpacity, View } from "react-native";
+import { useSQLiteContext } from "expo-sqlite";
 import Ionicons from "@expo/vector-icons/Ionicons";
 
 import ThemedView from "../ThemedView";
@@ -13,6 +14,16 @@ import { useBLE } from "../../lib/hooks/useBLE";
 import type { DeviceSession } from "../../lib/ble/protocol";
 import { Colors } from "../../constants/Colors";
 import { useTheme } from "../../contexts/ThemeContext";
+import EventCounts from "./EventCounts";
+import SessionPreviewModal from "./SessionPreviewModal";
+import ManualAscentFormModal from "../ManualAscentFormModal";
+import { buildSessionHeightline, SessionHeightline } from "../../lib/recording/sessionTimeline";
+import {
+    DeviceSessionState,
+    getDeviceSessionStates,
+    getSessionByDeviceUid,
+    setDeviceSessionState,
+} from "../../lib/recording/recordingStore";
 
 // Widok urządzenia dla zwykłego użytkownika: połącz z urządzeniem asekurującego, rozpocznij lub
 // zakończ przejście i zsynchronizuj przejścia zapisane w pamięci urządzenia. Bez danych na żywo
@@ -64,6 +75,88 @@ const UserDeviceView = () => {
 
     const elapsedMs = useElapsed(isRecording ? recorderStats.startedAtMs : null);
     const busy = isRecordingBusy || downloadingUid !== null;
+
+    const db = useSQLiteContext();
+    // Sesje już zapisane jako przejście albo odrzucone - nie pokazujemy ich na liście
+    const [sessionStates, setSessionStates] = useState<Map<string, DeviceSessionState>>(new Map());
+    // Heightline policzony z sesji pobranej do telefonu (uid sesji w urządzeniu -> wynik)
+    const [heightlines, setHeightlines] = useState<Record<string, SessionHeightline>>({});
+    const [previewUid, setPreviewUid] = useState<string | null>(null);
+    const [formUid, setFormUid] = useState<string | null>(null);
+    const pendingPreviewRef = useRef<string | null>(null);
+
+    const reloadStates = useCallback(async () => {
+        setSessionStates(await getDeviceSessionStates(db));
+    }, [db]);
+    useEffect(() => {
+        reloadStates().catch(() => undefined);
+    }, [reloadStates]);
+
+    const visibleSessions = useMemo(
+        () => (deviceSessions ?? []).filter((s) => !sessionStates.has(s.uid)),
+        [deviceSessions, sessionStates],
+    );
+
+    // Po pobraniu sesji do telefonu liczymy jej Heightline (ikonki w liście + podgląd).
+    // Docelowo te dane przyśle gotowe urządzenie asekurującego (podsumowanie zamiast próbek).
+    useEffect(() => {
+        if (downloadingUid !== null || isRecording) return;
+        let cancelled = false;
+        (async () => {
+            for (const session of visibleSessions) {
+                if (cancelled || heightlines[session.uid]) continue;
+                const local = await getSessionByDeviceUid(db, session.uid);
+                if (!local || local.status === "recording" || local.liczba_probek === 0) continue;
+                try {
+                    const result = await buildSessionHeightline(db, local.id_sesji);
+                    if (cancelled) return;
+                    setHeightlines((prev) => ({ ...prev, [session.uid]: result }));
+                    if (pendingPreviewRef.current === session.uid) {
+                        pendingPreviewRef.current = null;
+                        setPreviewUid(session.uid);
+                    }
+                } catch (error) {
+                    console.error("Nie udało się policzyć przebiegu sesji:", error);
+                }
+            }
+        })();
+        return () => {
+            cancelled = true;
+        };
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [visibleSessions, downloadingUid, isRecording, db]);
+
+    // Kliknięcie w przejście: podgląd od razu albo najpierw pobranie z urządzenia
+    const openSession = (uid: string) => {
+        if (heightlines[uid]) {
+            setPreviewUid(uid);
+            return;
+        }
+        pendingPreviewRef.current = uid;
+        downloadDeviceSession(uid);
+    };
+
+    const discardSession = (uid: string) => {
+        Alert.alert("Odrzucić przejście?", "Zniknie z listy i nie zostanie zapisane na Twoim koncie.", [
+            { text: "Anuluj", style: "cancel" },
+            {
+                text: "Odrzuć",
+                style: "destructive",
+                onPress: async () => {
+                    await setDeviceSessionState(db, uid, "odrzucona");
+                    setPreviewUid(null);
+                    await reloadStates();
+                },
+            },
+        ]);
+    };
+
+    const formData = formUid ? heightlines[formUid] : null;
+    const formDate = useMemo(() => {
+        if (!formData) return "";
+        const d = new Date(formData.timeline.startTime);
+        return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+    }, [formData]);
 
     return (
         <ThemedView style={styles.container} scroll>
@@ -148,59 +241,97 @@ const UserDeviceView = () => {
                         <Spacer height={8} />
                         {deviceSessions === null ? (
                             <ThemedText style={styles.muted}>Wczytywanie listy przejść…</ThemedText>
-                        ) : deviceSessions.length === 0 ? (
-                            <ThemedText style={styles.muted}>Brak zapisanych przejść.</ThemedText>
+                        ) : visibleSessions.length === 0 ? (
+                            <ThemedText style={styles.muted}>Brak nowych przejść do zapisania.</ThemedText>
                         ) : (
-                            deviceSessions.map((session) => (
+                            visibleSessions.map((session) => (
                                 <SessionRow
                                     key={session.uid}
                                     session={session}
+                                    heightline={heightlines[session.uid] ?? null}
                                     downloading={downloadingUid === session.uid}
                                     progress={syncProgress}
                                     disabled={busy || isRecording}
-                                    onSync={() => downloadDeviceSession(session.uid)}
+                                    onOpen={() => openSession(session.uid)}
+                                    onDiscard={() => discardSession(session.uid)}
                                 />
                             ))
                         )}
                     </ThemedCard>
                 </>
             )}
+
+            <SessionPreviewModal
+                visible={previewUid !== null}
+                timeline={previewUid ? heightlines[previewUid]?.timeline ?? null : null}
+                onClose={() => setPreviewUid(null)}
+                onDiscard={() => previewUid && discardSession(previewUid)}
+                onSave={() => {
+                    setFormUid(previewUid);
+                    setPreviewUid(null);
+                }}
+            />
+
+            <ManualAscentFormModal
+                visible={formData !== null && formData !== undefined}
+                onClose={() => setFormUid(null)}
+                deviceAscent={
+                    formData ? { timeline: formData.timeline, measurement: formData.measurement, date: formDate } : undefined
+                }
+                onSaved={async (ascentId) => {
+                    if (!formUid) return;
+                    await setDeviceSessionState(db, formUid, "zapisana", ascentId);
+                    await reloadStates();
+                }}
+            />
         </ThemedView>
     );
 };
 
 const SessionRow = ({
     session,
+    heightline,
     downloading,
     progress,
     disabled,
-    onSync,
+    onOpen,
+    onDiscard,
 }: {
     session: DeviceSession;
+    heightline: SessionHeightline | null;
     downloading: boolean;
     progress: number;
     disabled: boolean;
-    onSync: () => void;
-}) => (
-    <View style={styles.sessionRow}>
-        <View style={styles.rowText}>
-            <ThemedText style={styles.sessionTitle}>{formatDate(session.startUnixMs)}</ThemedText>
-            <ThemedText style={styles.muted}>
-                {formatDuration(session.durationMs)} · zdarzenia: {session.events}
-                {session.interrupted ? " · przerwane" : ""}
-            </ThemedText>
+    onOpen: () => void;
+    onDiscard: () => void;
+}) => {
+    const height = heightline?.timeline.routeLengthM;
+    return (
+        <View style={styles.sessionRow}>
+            <TouchableOpacity style={styles.rowText} onPress={onOpen} disabled={disabled}>
+                <ThemedText style={styles.sessionTitle}>
+                    {formatDate(session.startUnixMs)} · {formatDuration(session.durationMs)}
+                    {typeof height === "number" ? ` · ${height.toFixed(1)} m` : ""}
+                </ThemedText>
+                {heightline ? (
+                    <EventCounts events={heightline.timeline.events} />
+                ) : (
+                    <ThemedText style={styles.muted}>
+                        {downloading ? `Pobieranie… ${progress}%` : `zdarzenia: ${session.events}${session.interrupted ? " · przerwane" : ""}`}
+                    </ThemedText>
+                )}
+            </TouchableOpacity>
+            <View style={styles.rowActions}>
+                <ThemedButton onPress={onOpen} disabled={disabled} style={[styles.smallButton, { opacity: disabled ? 0.5 : 1 }]}>
+                    <ThemedText style={styles.smallButtonText}>{heightline ? "Szczegóły" : "Pobierz"}</ThemedText>
+                </ThemedButton>
+                <TouchableOpacity onPress={onDiscard} disabled={disabled} style={styles.discard}>
+                    <Ionicons name="trash-outline" size={20} color={Colors.error} />
+                </TouchableOpacity>
+            </View>
         </View>
-        <ThemedButton
-            onPress={onSync}
-            disabled={disabled}
-            style={[styles.smallButton, { opacity: disabled && !downloading ? 0.5 : 1 }]}
-        >
-            <ThemedText style={styles.smallButtonText}>
-                {downloading ? `${progress}%` : session.downloaded ? "Synchronizuj ponownie" : "Synchronizuj"}
-            </ThemedText>
-        </ThemedButton>
-    </View>
-);
+    );
+};
 
 export default UserDeviceView;
 
@@ -220,4 +351,6 @@ const styles = StyleSheet.create({
     sessionTitle: { fontSize: 15, fontWeight: "600" },
     smallButton: { paddingVertical: 8, paddingHorizontal: 12 },
     smallButtonText: { color: "white", fontSize: 13, textAlign: "center" },
+    rowActions: { flexDirection: "row", alignItems: "center", gap: 4 },
+    discard: { padding: 8 },
 });

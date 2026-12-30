@@ -1,6 +1,6 @@
 import api from "../../../lib/api/client";
 import { ApiAscentRepository  } from "../api/APIAscentRepository";
-import { Ascent, AscentStyle, UserStats } from '../../../types/ascent';
+import { Ascent, AscentStyle, Measurement, UserStats } from '../../../types/ascent';
 import { getCurrentUserId } from "../../../lib/utils/authStorage"
 import { SQLiteDatabase } from "expo-sqlite";
 import { LOCAL_USER_PLACEHOLDER } from "./UserRepository";
@@ -36,6 +36,20 @@ const chunk = <T,>(items: T[], size: number): T[][] => {
 };
 
 
+
+const MEASUREMENT_COLUMNS = [
+    "id_sesji",
+    "id_urzadzenia",
+    "start_pomiaru",
+    "koniec_pomiaru",
+    "max_wysokosc",
+    "min_wysokosc",
+    "max_sila",
+    "liczba_zdarzen",
+    "utracone_proc",
+    "oprogramowanie",
+    "id_przejscia",
+] as const;
 
 export class MobileAscentRepository extends ApiAscentRepository  {
     private db: SQLiteDatabase;
@@ -350,6 +364,10 @@ export class MobileAscentRepository extends ApiAscentRepository  {
                 values,
             );
             changes += result.changes;
+            // Podsumowania pomiarów z urządzenia (GET /ascents/changes zwraca je razem z przejściem)
+            for (const ascent of part) {
+                if (ascent.pomiar) await this.saveMeasurementLocal(ascent.id_przejscia, ascent.pomiar);
+            }
         }
         return changes;
     }
@@ -436,8 +454,35 @@ export class MobileAscentRepository extends ApiAscentRepository  {
         );
     }
 
+    // Podsumowanie pomiaru z urządzenia (lokalna kopia Pomiary_wyciagow - po reinstalacji wraca z serwera)
+    private async saveMeasurementLocal(ascentId: string, m: Measurement) {
+        const row: Record<string, string | number | null> = { ...m, id_przejscia: ascentId };
+        await this.db.runAsync(
+            `INSERT OR REPLACE INTO Pomiary_wyciagow (${MEASUREMENT_COLUMNS.join(", ")})
+             VALUES (${MEASUREMENT_COLUMNS.map(() => "?").join(", ")})`,
+            MEASUREMENT_COLUMNS.map((c) => row[c] ?? null),
+        );
+    }
+
+    private async attachMeasurements(ascents: Ascent[]): Promise<Ascent[]> {
+        if (ascents.length === 0) return ascents;
+        const ids = ascents.map((a) => a.id_przejscia);
+        const rows = await this.db.getAllAsync<Measurement & { id_przejscia: string }>(
+            `SELECT * FROM Pomiary_wyciagow WHERE id_przejscia IN (${ids.map(() => "?").join(", ")})`,
+            ids,
+        );
+        const byAscent = new Map(rows.map((r) => [r.id_przejscia, r]));
+        return ascents.map((a) => {
+            const m = byAscent.get(a.id_przejscia);
+            if (!m) return a;
+            const { id_przejscia: _, ...pomiar } = m;
+            return { ...a, pomiar };
+        });
+    }
+
     private async addAscentLocal(ascent: Ascent) {
         await this.ensureUserRow(ascent.id_uzytkownika);
+        await this.db.withTransactionAsync(async () => {
         await this.db.runAsync(
             "INSERT INTO Przejscia (id_przejscia, data, notatka, timeline_data, id_uzytkownika, nazwa_stylu, id_drogi, synced, deleted) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             [
@@ -452,6 +497,10 @@ export class MobileAscentRepository extends ApiAscentRepository  {
                 ascent.deleted ?? 0,
             ],
         );
+        if (ascent.pomiar) {
+            await this.saveMeasurementLocal(ascent.id_przejscia, ascent.pomiar);
+        }
+        });
     }
 
     async getAscentsCountLocal(): Promise<number>{
@@ -499,7 +548,8 @@ export class MobileAscentRepository extends ApiAscentRepository  {
             "SELECT * FROM Przejscia WHERE id_uzytkownika = ? AND synced = 0 AND deleted = 0 AND sync_error IS NULL",
             [userId],
         );
-        return rows.map(normalizeAscent);
+        // Pomiar z urządzenia jedzie na serwer razem z przejściem
+        return this.attachMeasurements(rows.map(normalizeAscent));
     }
 
     // Błąd chwilowy (sieć, 5xx): tylko licznik prób - przejście zostaje w kolejce
