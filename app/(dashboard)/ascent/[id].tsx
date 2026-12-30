@@ -15,6 +15,7 @@ import ThemedView from "../../../components/ThemedView";
 import ThemedText from "../../../components/ThemedText";
 import Spacer from "../../../components/Spacer";
 import ThemedTimeline from "../../../components/ThemedTimeline";
+import { parseTimeline } from "../../../lib/recording/heightline";
 import DelayedActivityIndicator from "../../../components/DelayedActivityIndicator";
 
 import FontAwesome6 from "@expo/vector-icons/FontAwesome6";
@@ -163,7 +164,8 @@ const AscentDetails = () => {
                 {ascent.notatka || "Brak notatki"}
 				
             </ThemedText>
-            {ascent.timeline_data && ( // TODO - idk why but it returns 2 for empty object when fetching data from local sqLite
+            {/* Wykres tylko dla przejść z urządzenia (format v2); ręczne przejścia nie mają przebiegu */}
+            {parseTimeline(ascent.timeline_data) && (
                     <>
                         <Spacer height={10} />
                         <ThemedTimeline timelineData={ascent.timeline_data} />

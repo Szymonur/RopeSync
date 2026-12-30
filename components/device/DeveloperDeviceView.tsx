@@ -1,4 +1,6 @@
-import { StyleSheet, View } from "react-native";
+import { Alert, StyleSheet, View } from "react-native";
+import { useSQLiteContext } from "expo-sqlite";
+import { randomUUID } from "expo-crypto";
 import { useState } from "react";
 
 import Spacer from "../Spacer";
@@ -14,6 +16,10 @@ import DeviceSessionsPanel from "../DeviceSessionsPanel";
 
 import { useBLE } from "../../lib/hooks/useBLE";
 import { STATUS, hasStatus } from "../../lib/ble/protocol";
+import { useAddAscent } from "../../lib/hooks/useAscents";
+import { useAuth } from "../../contexts/AuthContext";
+import { allowedStyles, buildTimeline, countEvents, summarizeSession } from "../../lib/recording/heightline";
+import { simulateClimb } from "../../lib/recording/simulateClimb";
 
 // Wartość albo "—", gdy czujnik nie działa / brak kalibracji
 const fmt = (value: number | null, digits: number) => (value === null ? "—" : value.toFixed(digits));
@@ -21,6 +27,47 @@ const fmt = (value: number | null, digits: number) => (value === null ? "—" : 
 // Widok urządzenia dla konta deweloperskiego: dane na żywo z czujników, nagrywanie sesji do SQLite,
 // ręczne etykiety zdarzeń (dane do uczenia modelu), wyniki modelu i pobieranie sesji z pamięci urządzenia.
 const DeveloperDeviceView = () => {
+    const db = useSQLiteContext();
+    const { currentUserId } = useAuth();
+    const { mutateAsync: addAscent } = useAddAscent();
+
+    // Symulowane przejście w formacie Heightline v2 (bez urządzenia) - przechodzi przez te same
+    // funkcje co sesja z urządzenia i trafia na listę przejść jak każde inne
+    const createSimulatedAscent = async (withFall: boolean) => {
+        try {
+            const route = await db.getFirstAsync<{ id_drogi: string; nazwa_drogi: string }>(
+                "SELECT id_drogi, nazwa_drogi FROM Drogi WHERE typ_drogi = 'Sport' ORDER BY RANDOM() LIMIT 1",
+            );
+            if (!route) throw new Error("Brak dróg w lokalnym katalogu.");
+            const sim = simulateClimb({ withFall });
+            const summary = summarizeSession(sim.points, sim.detections);
+            const timeline = buildTimeline({
+                sessionUid: `sim-${Date.now().toString(16)}`,
+                startTimeMs: Date.now() - sim.durationMs,
+                durationMs: sim.durationMs,
+                summary,
+                source: "simulation",
+            });
+            const style = allowedStyles(["RP", "AF"], timeline)[0];
+            await addAscent({
+                id_przejscia: randomUUID(),
+                data: new Date().toISOString().split("T")[0],
+                notatka: "Przejście symulowane (tryb deweloperski)",
+                timeline_data: timeline,
+                id_uzytkownika: Number(currentUserId),
+                nazwa_stylu: style,
+                id_drogi: route.id_drogi,
+            });
+            const c = countEvents(timeline.events);
+            Alert.alert(
+                "Dodano przejście",
+                `${route.nazwa_drogi} (${style}): ${timeline.routeLengthM?.toFixed(1)} m, wpinki: ${c.clip}, odpadnięcia: ${c.fall}, bloki: ${c.block}`,
+            );
+        } catch (error: any) {
+            Alert.alert("Błąd", error?.message ?? String(error));
+        }
+    };
+
     const {
         scanForPeripherals,
         isScanning,
@@ -62,6 +109,21 @@ const DeveloperDeviceView = () => {
                 <ThemedText title={true} style={styles.heading}>
                     {connectedDevice ? `Połączono z RopeSync 🟢` : "Brak połączenia 🔴"}
                 </ThemedText>
+            </View>
+
+            <Spacer />
+
+            {/* Symulacja bez urządzenia */}
+            <View style={styles.simSection}>
+                <ThemedText style={styles.simTitle}>Symulowane przejście (Heightline v2)</ThemedText>
+                <View style={styles.simButtons}>
+                    <ThemedButton onPress={() => createSimulatedAscent(false)} style={styles.simButton}>
+                        <ThemedText style={styles.simButtonText}>Czyste</ThemedText>
+                    </ThemedButton>
+                    <ThemedButton onPress={() => createSimulatedAscent(true)} style={styles.simButton}>
+                        <ThemedText style={styles.simButtonText}>Z odpadnięciem</ThemedText>
+                    </ThemedButton>
+                </View>
             </View>
 
             <Spacer />
@@ -244,6 +306,18 @@ const styles = StyleSheet.create({
     container: { justifyContent: "center", alignItems: "center", padding: 20 },
     header: { marginBottom: 20 },
     heading: { fontWeight: "bold", fontSize: 20, textAlign: "center" },
+    simSection: {
+        width: "100%",
+        padding: 12,
+        borderRadius: 12,
+        backgroundColor: "rgba(98, 0, 238, 0.1)",
+        borderWidth: 1,
+        borderColor: "rgba(98, 0, 238, 0.3)",
+    },
+    simTitle: { textAlign: "center", opacity: 0.8, marginBottom: 8 },
+    simButtons: { flexDirection: "row", gap: 10 },
+    simButton: { flex: 1, backgroundColor: "#6200ee" },
+    simButtonText: { color: "white", textAlign: "center" },
     dataContainer: {
         width: "100%",
         padding: 15,

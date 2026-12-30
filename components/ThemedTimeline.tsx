@@ -15,6 +15,7 @@ import { Colors } from "../constants/Colors";
 import { useTheme } from "../contexts/ThemeContext";
 
 import DelayedActivityIndicator from "./DelayedActivityIndicator";
+import { parseTimeline, TimelineV2 } from "../lib/recording/heightline";
 
 // Konfiguracja wizualna
 const EVENT_CARD_HEIGHT = 60;
@@ -23,14 +24,38 @@ const CARD_MIN_GAP = 70; // Minimalny odstęp między początkami kart (w piksel
 const SCALE_COLLISION_THRESHOLD = 15; // Próg kolizji ze skalą (w pikselach)
 
 interface ThemedTimelineProps {
-    timelineData: string | any;
+    timelineData: unknown;
 }
+
+type TimelineCardEvent = TimelineV2["events"][number] | { type: "anchor" };
+
+interface TimelineItem {
+    timestamp: number; // s od startu sesji
+    height: number; // m
+    event: TimelineCardEvent;
+}
+
+const EVENT_NAMES: Record<string, string> = {
+    clip: "Wpinka",
+    fall: "Odpadnięcie",
+    block: "Blok",
+    shortRope: "Krótka lina",
+    anchor: "Stanowisko",
+};
+
+const formatClock = (seconds: number) => {
+    const s = Math.max(0, Math.floor(seconds));
+    return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+};
+const formatKn = (newtons: number | null | undefined) =>
+    typeof newtons === "number" ? `${(newtons / 1000).toFixed(2)} kN` : "—";
+const formatSeconds = (value: number) => `${value.toFixed(1)} s`;
 
 const ThemedTimeline = ({ timelineData: propTimelineData }: ThemedTimelineProps) => {
     const { colorScheme } = useTheme();
     const theme = Colors[colorScheme];
 
-    const [timelineData, setTimelineData] = useState<any>(null);
+    const [timelineData, setTimelineData] = useState<{ timeline: TimelineItem[] } | null>(null);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
     const [scaleFactor, setScaleFactor] = useState<number>(45);
@@ -59,38 +84,33 @@ const ThemedTimeline = ({ timelineData: propTimelineData }: ThemedTimelineProps)
                 setLoading(true);
                 setError(null);
 
-                let jsonContent;
-                if (typeof propTimelineData === "string") {
-                    if (propTimelineData.startsWith("[object")) {
-                        console.warn("Otrzymano string '[object Object]' zamiast danych timeline.");
-                        setError("Błąd formatu danych (otrzmano obiekt jako string).");
-                        setLoading(false);
-                        return;
-                    }
-                    try {
-                        jsonContent = JSON.parse(propTimelineData);
-                    } catch (e) {
-                        console.error("Błąd JSON.parse w ThemedTimeline:", e);
-                        setError("Błąd formatu danych JSON.");
-                        setLoading(false);
-                        return;
-                    }
-                } else {
-                    jsonContent = propTimelineData;
+                // Format v2 (urządzenie RopeSync); każde zdarzenie i stanowisko to punkt na osi wysokości
+                const timeline: TimelineV2 | null = parseTimeline(propTimelineData);
+                if (!timeline) {
+                    setError("Nieobsługiwany format danych przejścia.");
+                    setLoading(false);
+                    return;
                 }
-                setTimelineData(jsonContent);
+                const items: TimelineItem[] = timeline.events
+                    .filter((e) => typeof e.heightM === "number")
+                    .map((e) => ({ timestamp: e.tStartS, height: e.heightM as number, event: e }));
+                if (timeline.anchor) {
+                    items.push({
+                        timestamp: timeline.anchor.tS,
+                        height: timeline.anchor.heightM,
+                        event: { type: "anchor" },
+                    });
+                }
+                if (items.length === 0) {
+                    setError("Brak danych o wysokości w tym przejściu.");
+                    setLoading(false);
+                    return;
+                }
+                setTimelineData({ timeline: items });
 
                 // Dynamiczne obliczanie max wysokości
-                if (
-                    jsonContent.timeline &&
-                    Array.isArray(jsonContent.timeline)
-                ) {
-                    const highestPoint = Math.max(
-                        ...jsonContent.timeline.map((item: any) => item.height),
-                        0,
-                    );
-                    setMaxTimelineHeight(Math.ceil(highestPoint));
-                }
+                const highestPoint = Math.max(...items.map((item) => item.height), timeline.routeLengthM ?? 0, 0);
+                setMaxTimelineHeight(Math.ceil(highestPoint));
             } catch (err: any) {
                 console.error("Błąd przetwarzania timeline:", err);
                 setError(`Błąd: ${err.message}`);
@@ -156,6 +176,8 @@ const ThemedTimeline = ({ timelineData: propTimelineData }: ThemedTimelineProps)
                 return "#44AAFF";
 			case "block":
                 return "#bb00b1";
+            case "shortRope":
+                return Colors.warn;
             case "anchor":
                 return "#44FF44";
             default:
@@ -369,8 +391,8 @@ const ThemedTimeline = ({ timelineData: propTimelineData }: ThemedTimelineProps)
                         })}
 
                         {/* Eventy */}
-                        {processedEvents.map((item: any, index: number) => {
-                            const event = item.events[0];
+                        {processedEvents.map((item, index: number) => {
+                            const event = item.event;
                             const eventColor = getEventColor(event.type);
 
                             return (
@@ -386,7 +408,7 @@ const ThemedTimeline = ({ timelineData: propTimelineData }: ThemedTimelineProps)
                                             <ThemedText
                                                 style={styles.heightLabelText}
                                             >
-                                                {item.height} m
+                                                {item.height.toFixed(1)} m
                                             </ThemedText>
                                         </View>
                                         <View
@@ -461,7 +483,7 @@ const ThemedTimeline = ({ timelineData: propTimelineData }: ThemedTimelineProps)
                                                 <ThemedText
                                                     style={styles.eventType}
                                                 >
-                                                    {event.type.toUpperCase()}
+                                                    {EVENT_NAMES[event.type] ?? event.type}
                                                 </ThemedText>
                                                 <ThemedText
                                                     style={{ fontSize: 11 }}
@@ -471,61 +493,38 @@ const ThemedTimeline = ({ timelineData: propTimelineData }: ThemedTimelineProps)
                                                         size={11}
                                                         color={theme.text}
                                                     />{" "}
-                                                    {Math.floor(
-                                                        item.timestamp / 60,
-                                                    )}
-                                                    :
-                                                    {(item.timestamp % 60)
-                                                        .toString()
-                                                        .padStart(2, "0")}
+                                                    {formatClock(item.timestamp)}
                                                 </ThemedText>
                                             </View>
 
                                             {event.type === "fall" && (
-                                                <ThemedText
-                                                    style={styles.detailText}
-                                                >
+                                                <ThemedText style={styles.detailText}>
                                                     Lot:{" "}
                                                     <ThemedText bold>
-                                                        {event.fallenDisnace}m
+                                                        {typeof event.fallDistanceM === "number" ? `${event.fallDistanceM.toFixed(1)} m` : "—"}
                                                     </ThemedText>{" "}
-                                                    | Czas:{" "}
-                                                    <ThemedText bold>
-                                                        {event.duration}s
-                                                    </ThemedText>{" "}
-                                                    | Siła:{" "}
-                                                    <ThemedText bold>
-                                                        {event.force}kN
-                                                    </ThemedText>
+                                                    | Czas: <ThemedText bold>{formatSeconds(event.tEndS - event.tStartS)}</ThemedText>{" "}
+                                                    | Siła: <ThemedText bold>{formatKn(event.peakForceN)}</ThemedText>
                                                 </ThemedText>
                                             )}
                                             {event.type === "clip" && (
-                                                <ThemedText
-                                                    style={styles.detailText}
-                                                >
-                                                    Wpinka:{" "}
-                                                    <ThemedText bold>
-                                                        {event.clipingTime}s
-                                                    </ThemedText>{" "}
-                                                    | Siła:{" "}
-                                                    <ThemedText bold>
-                                                        {event.force}kN
-                                                    </ThemedText>{" "}
-                                                    | Asek.:{" "}
-                                                    <ThemedText bold>
-                                                        {event.belayRate}/10
-                                                    </ThemedText>
+                                                <ThemedText style={styles.detailText}>
+                                                    Wpinka: <ThemedText bold>{formatSeconds(event.tEndS - event.tStartS)}</ThemedText>{" "}
+                                                    | Siła: <ThemedText bold>{formatKn(event.peakForceN)}</ThemedText>
                                                 </ThemedText>
                                             )}
-											{event.type === "block" && (
-                                                <ThemedText
-                                                    style={styles.detailText}
-                                                >
-                                                    Czas wiszenia:{" "}
-                                                    <ThemedText bold>
-                                                        {event.blockTime}s
-                                                    </ThemedText>
+                                            {(event.type === "block" || event.type === "shortRope") && (
+                                                <ThemedText style={styles.detailText}>
+                                                    Czas: <ThemedText bold>{formatSeconds(event.tEndS - event.tStartS)}</ThemedText>
+                                                    {typeof event.peakForceN === "number" && (
+                                                        <>
+                                                            {" "}| Siła: <ThemedText bold>{formatKn(event.peakForceN)}</ThemedText>
+                                                        </>
+                                                    )}
                                                 </ThemedText>
+                                            )}
+                                            {event.type === "anchor" && (
+                                                <ThemedText style={styles.detailText}>Najwyższy punkt przejścia</ThemedText>
                                             )}
                                         </View>
                                     </View>
@@ -571,8 +570,8 @@ const ThemedTimeline = ({ timelineData: propTimelineData }: ThemedTimelineProps)
                             color={theme.iconColour}
                         />
                     </View>
-                    {processedEvents.map((item: any, index: number) => {
-                        const event = item.events[0];
+                    {processedEvents.map((item, index: number) => {
+                        const event = item.event;
                         const eventColor = getEventColor(event.type);
 
                         return (

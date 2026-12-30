@@ -201,29 +201,8 @@ export const seedMobileDatabase = async (db: SQLite.SQLiteDatabase): Promise<voi
               (1, 2), (1, 3);
         `);
 
-        const wczytaneDrogi = await db.getAllAsync<{ id_drogi: string }>('SELECT id_drogi FROM Drogi LIMIT 3;');
-        
-        if (wczytaneDrogi.length >= 3) {
-            await db.runAsync(`
-                INSERT OR IGNORE INTO Przejscia (id_przejscia, data, timeline_data, notatka, id_uzytkownika, nazwa_stylu, id_drogi) VALUES
-                (
-                    'p_1', '2025-03-16', 
-                    '{"timeline": [{"timestamp": 40, "height": 1.8, "events": [{"type": "clip", "clipingTime": 1.3, "force": 0.04, "belayRate": 9}]}, {"timestamp": 120, "height": 6.3, "events": [{"type": "clip", "clipingTime": 2, "force": 0.12, "belayRate": 7}]}, {"timestamp": 450, "height": 10.3, "events": [{"type": "fall", "force": 1.3, "duration": 2.5, "fallenDisnace": 4.1}]}, {"timestamp": 600, "height": 16.3, "events": [{"type": "clip", "clipingTime": 2, "force": 0.4, "belayRate": 2}]}, {"timestamp": 980, "height": 20.8, "events": [{"type": "anchor"}]}]}',
-                    'Mocne przejście z małym lotem w połowie.', 1, 'RP', ?
-                ),
-                (
-                    'p_2', '2025-04-02', 
-                    '{"timeline": [{"timestamp": 30, "height": 2.0, "events": [{"type": "clip", "clipingTime": 1.0, "force": 0.02, "belayRate": 5}]}, {"timestamp": 150, "height": 9.5, "events": [{"type": "clip", "clipingTime": 1.5, "force": 0.08, "belayRate": 6}]}, {"timestamp": 420, "height": 18.0, "events": [{"type": "anchor"}]}]}',
-                    'Czysty flesz / OS.', 1, 'OS', ?
-                ),
-                (
-                    'p_3', '2025-04-10', 
-                    '{"timeline": [{"timestamp": 50, "height": 3.0, "events": [{"type": "fall", "force": 2.1, "duration": 1.8, "fallenDisnace": 2.5}]}, {"timestamp": 200, "height": 11.0, "events": [{"type": "clip", "clipingTime": 2.5, "force": 0.5, "belayRate": 4}]}, {"timestamp": 550, "height": 20.0, "events": [{"type": "anchor"}]}]}',
-                    'Walka z drogą.', 2, 'Flash', ?
-                );
-            `, [wczytaneDrogi[0].id_drogi, wczytaneDrogi[1].id_drogi, wczytaneDrogi[2].id_drogi]);
-            console.log("Przejścia z osiami czasu podpięte!");
-        }
+        // Przejść testowych nie wstawiamy: przejścia (z przebiegiem Heightline v2) przychodzą z serwera
+        // przy synchronizacji, a lokalne atrapy nie istniały na serwerze i zostawały jako osierocone.
 
         } // koniec danych testowych (__DEV__)
 
