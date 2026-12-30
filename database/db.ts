@@ -257,6 +257,26 @@ const MIGRATIONS: {
             `);
         },
     },
+    {
+        // Heightline v2 bez zgodności wstecz: stare timeline'y usuwamy także z telefonu (na serwerze
+        // usunięte w seedzie). Niewysłane przejścia ze starym formatem serwer odrzucał (400).
+        version: 13,
+        isApplied: async (db) =>
+            (await db.getFirstAsync<{ value: string }>(
+                "SELECT value FROM sync_state WHERE key = 'timeline_v2_cleanup'",
+            )) != null,
+        up: async (db) => {
+            await db.execAsync(`
+                UPDATE Przejscia SET timeline_data = NULL
+                WHERE timeline_data IS NOT NULL
+                  AND (json_valid(timeline_data) = 0
+                       OR json_extract(timeline_data, '$.version') IS NOT 2
+                       OR json_type(timeline_data, '$.events') IS NOT 'array');
+                UPDATE Przejscia SET sync_error = NULL WHERE sync_error IS NOT NULL;
+                INSERT OR REPLACE INTO sync_state (key, value) VALUES ('timeline_v2_cleanup', '1');
+            `);
+        },
+    },
 ];
 
 async function runMigrations(db: SQLiteDatabase, fromVersion: number) {

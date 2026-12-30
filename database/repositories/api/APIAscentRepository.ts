@@ -6,11 +6,14 @@ import { Ascent, AscentStyle, UserStats, AscenFeedItem } from '../../../types/as
 // żeby odróżnić błąd trwały 4xx od chwilowego braku sieci / 5xx)
 export class ApiRequestError extends Error {
     status?: number;
+    // Powód odrzucenia podany przez serwer (pole "message" odpowiedzi)
+    serverMessage?: string;
 
-    constructor(message: string, status?: number) {
-        super(message);
+    constructor(message: string, status?: number, serverMessage?: string) {
+        super(serverMessage ? `${message} (${status}: ${serverMessage})` : message);
         this.name = "ApiRequestError";
         this.status = status;
+        this.serverMessage = serverMessage;
     }
 }
 
@@ -136,7 +139,11 @@ export class ApiAscentRepository implements IAscentRepository {
 			await api.post<{message: string}>(`/ascents/`, ascent);
 		} catch (error: any) {
             if (error.response) {
-                throw new ApiRequestError("Wystąpił błąd podczas dodawania przejscia.", error.response.status);
+                throw new ApiRequestError(
+                    "Wystąpił błąd podczas dodawania przejscia.",
+                    error.response.status,
+                    typeof error.response.data?.message === "string" ? error.response.data.message : undefined,
+                );
             }
         	throw new Error("Problem z połączeniem sieciowym.");
         }

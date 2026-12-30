@@ -10,6 +10,7 @@ import { WebAscentRepository } from "../../database/repositories/web/AscentRepos
 import { ApiRequestError } from "../../database/repositories/api/APIAscentRepository";
 import { syncCatalog } from "../../database/catalog/syncCatalog";
 import { isOfflineSession } from "../utils/offlineAccount";
+import { parseTimeline } from "../recording/heightline";
 
 // Zapytania React Query oparte o lokalny katalog - do odświeżenia po jego podmianie
 const CATALOG_QUERY_KEYS = ["regions", "region", "sectors", "sector", "rocks", "rock", "routes", "route", "ascent-styles", "route-grades"];
@@ -89,8 +90,8 @@ export const useSyncManager = () => {
                         id_uzytkownika: userId,
                         data: ascent.data,
                         id_drogi: ascent.id_drogi,
-                        // Wysyłamy faktyczny timeline zapisany lokalnie (wcześniej szło tu {})
-                        timeline_data: ascent.timeline_data ?? {},
+                        // Serwer przyjmuje tylko format v2 - stary timeline (sprzed Heightline v2) pomijamy
+                        timeline_data: parseTimeline(ascent.timeline_data) ?? {},
                         notatka: ascent.notatka,
                         nazwa_stylu: ascent.nazwa_stylu,
                         pomiar: ascent.pomiar ?? null,
@@ -98,19 +99,25 @@ export const useSyncManager = () => {
 
                     await repository.markAsSynced(ascent.id_przejscia);
                 } catch (error) {
+                    const permanent = isPermanentError(error);
                     try {
-                        if (isPermanentError(error)) {
-                            await repository.markSyncFailed(ascent.id_przejscia, `HTTP ${error.status}`);
+                        if (permanent) {
+                            const reason = `HTTP ${error.status}${error.serverMessage ? `: ${error.serverMessage}` : ""}`;
+                            await repository.markSyncFailed(ascent.id_przejscia, reason);
                         } else {
                             await repository.recordSyncAttempt(ascent.id_przejscia);
                         }
                     } catch (dbError) {
                         console.error("Nie udało się zapisać statusu synchronizacji:", dbError);
                     }
-                    console.error(
-                        `Błąd synchronizacji przejścia ${ascent.id_przejscia}:`,
-                        error,
-                    );
+                    if (permanent) {
+                        // Serwer odrzucił dane - ponowimy przy następnym uruchomieniu, ale to nie awaria aplikacji
+                        console.warn(
+                            `Serwer odrzucił przejście ${ascent.id_przejscia} (droga ${ascent.id_drogi}, styl ${ascent.nazwa_stylu}): HTTP ${error.status} ${error.serverMessage ?? ""}`,
+                        );
+                    } else {
+                        console.error(`Błąd synchronizacji przejścia ${ascent.id_przejscia}:`, error);
+                    }
                 }
             }
 
