@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, ScrollView, StyleSheet, TouchableOpacity, View } from "react-native";
 
 import ThemedText from "./ThemedText";
@@ -41,11 +41,34 @@ const Chip = ({ label, sub, selected, onPress }: { label: string; sub?: string; 
     );
 };
 
-const ChipRow = ({ children }: { children: React.ReactNode }) => (
-    <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled" style={styles.chipRow}>
-        {children}
-    </ScrollView>
-);
+const ChipRow = ({ children, centered = false }: { children: React.ReactNode; centered?: boolean }) => {
+    // centered: lista startuje przewinięta do połowy (np. wyceny 1-9c - środek ok. 6c/7a)
+    const ref = useRef<ScrollView>(null);
+    const widthRef = useRef(0);
+    const centeredRef = useRef(false);
+    const center = (contentWidth: number) => {
+        if (!centered || centeredRef.current || widthRef.current === 0 || contentWidth <= widthRef.current) return;
+        centeredRef.current = true;
+        ref.current?.scrollTo({ x: (contentWidth - widthRef.current) / 2, animated: false });
+    };
+    return (
+        <ScrollView
+            ref={ref}
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            keyboardShouldPersistTaps="handled"
+            style={styles.chipRow}
+            onLayout={(e) => {
+                widthRef.current = e.nativeEvent.layout.width;
+            }}
+            onContentSizeChange={(w) => center(w)}
+        >
+            {children}
+        </ScrollView>
+    );
+};
+
+const Loading = () => <ActivityIndicator size="small" style={{ alignSelf: "flex-start", marginVertical: 6 }} />;
 
 const NewRouteForm = ({ initialName = "", defaultPlace = "gym", onCreated, onCancel }: Props) => {
     const [place, setPlace] = useState<Place>(defaultPlace);
@@ -58,12 +81,16 @@ const NewRouteForm = ({ initialName = "", defaultPlace = "gym", onCreated, onCan
     const [length, setLength] = useState("");
     const [error, setError] = useState("");
 
-    const { data: regions = [] } = useRegions();
+    const { data: regions = [], isLoading: regionsLoading } = useRegions();
     const gyms = useMemo(() => regions.filter((r) => Boolean(r.czy_sztuczny)), [regions]);
     const crags = useMemo(() => regions.filter((r) => !r.czy_sztuczny), [regions]);
-    const { data: sectors = [] } = useSectorsByRegion(regionId, { enabled: place === "rock" && regionId !== null });
-    const { data: rocks = [] } = useRocksBySector(sectorId ?? -1, { enabled: place === "rock" && sectorId !== null });
-    const { data: grades = [] } = useGrades();
+    const { data: sectors = [], isFetching: sectorsLoading } = useSectorsByRegion(regionId, {
+        enabled: place === "rock" && regionId !== null,
+    });
+    const { data: rocks = [], isFetching: rocksLoading } = useRocksBySector(sectorId ?? -1, {
+        enabled: place === "rock" && sectorId !== null,
+    });
+    const { data: grades = [], isLoading: gradesLoading } = useGrades();
     const createRoute = useCreateRoute();
 
     // Zmiana miejsca czyści wybory poniżej
@@ -118,7 +145,9 @@ const NewRouteForm = ({ initialName = "", defaultPlace = "gym", onCreated, onCan
             {place === "gym" ? (
                 <>
                     <ThemedText style={styles.label}>Ścianka</ThemedText>
-                    {gyms.length === 0 ? (
+                    {regionsLoading ? (
+                        <Loading />
+                    ) : gyms.length === 0 ? (
                         <ThemedText style={styles.muted}>Brak ścianek w katalogu.</ThemedText>
                     ) : (
                         <ChipRow>
@@ -131,6 +160,7 @@ const NewRouteForm = ({ initialName = "", defaultPlace = "gym", onCreated, onCan
             ) : (
                 <>
                     <ThemedText style={styles.label}>Rejon</ThemedText>
+                    {regionsLoading && <Loading />}
                     <ChipRow>
                         {crags.map((r) => (
                             <Chip key={r.id_rejonu} label={r.nazwa_rejonu} selected={regionId === r.id_rejonu} onPress={() => setRegionId(r.id_rejonu)} />
@@ -139,6 +169,7 @@ const NewRouteForm = ({ initialName = "", defaultPlace = "gym", onCreated, onCan
                     {regionId !== null && (
                         <>
                             <ThemedText style={styles.label}>Sektor</ThemedText>
+                            {sectorsLoading && sectors.length === 0 && <Loading />}
                             <ChipRow>
                                 {sectors.map((s) => (
                                     <Chip key={s.id_sektoru} label={s.nazwa_sektoru} selected={sectorId === s.id_sektoru} onPress={() => setSectorId(s.id_sektoru)} />
@@ -149,6 +180,7 @@ const NewRouteForm = ({ initialName = "", defaultPlace = "gym", onCreated, onCan
                     {sectorId !== null && (
                         <>
                             <ThemedText style={styles.label}>Skała</ThemedText>
+                            {rocksLoading && rocks.length === 0 && <Loading />}
                             <ChipRow>
                                 {rocks.map((r) => (
                                     <Chip key={r.id_skaly} label={r.nazwa_skaly} selected={rockId === r.id_skaly} onPress={() => setRockId(r.id_skaly)} />
@@ -170,10 +202,12 @@ const NewRouteForm = ({ initialName = "", defaultPlace = "gym", onCreated, onCan
 
             <Spacer height={10} />
             <ThemedText style={styles.label}>Wycena</ThemedText>
-            {grades.length === 0 ? (
+            {gradesLoading ? (
+                <Loading />
+            ) : grades.length === 0 ? (
                 <ThemedText style={styles.muted}>Słownik wycen pobierze się przy najbliższej synchronizacji.</ThemedText>
             ) : (
-                <ChipRow>
+                <ChipRow centered>
                     {grades.map((g) => (
                         <Chip key={g.francuska} label={g.francuska} sub={g.kurtyki} selected={grade === g.francuska} onPress={() => setGrade(g.francuska)} />
                     ))}

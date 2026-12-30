@@ -71,7 +71,7 @@ const UserDeviceView = () => {
         downloadingUid,
         syncProgress,
         downloadDeviceSession,
-    } = useBLE();
+    } = useBLE({ liveData: false });
 
     const elapsedMs = useElapsed(isRecording ? recorderStats.startedAtMs : null);
     const busy = isRecordingBusy || downloadingUid !== null;
@@ -152,11 +152,25 @@ const UserDeviceView = () => {
     };
 
     const formData = formUid ? heightlines[formUid] : null;
-    const formDate = useMemo(() => {
-        if (!formData) return "";
+    // Stały obiekt (useMemo) - formularz nie może dostawać "nowych" danych przy każdym renderze
+    const deviceAscent = useMemo(() => {
+        if (!formData) return undefined;
+        // Data przejścia = dzień startu sesji (czas z telefonu przy synchronizacji, inaczej chwila pobrania)
         const d = new Date(formData.timeline.startTime);
-        return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+        const date = Number.isNaN(d.getTime())
+            ? new Date().toISOString().split("T")[0]
+            : `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+        return { timeline: formData.timeline, measurement: formData.measurement, date };
     }, [formData]);
+    const closeForm = useCallback(() => setFormUid(null), []);
+    const onAscentSaved = useCallback(
+        async (ascentId: string) => {
+            if (!formUid) return;
+            await setDeviceSessionState(db, formUid, "zapisana", ascentId);
+            await reloadStates();
+        },
+        [db, formUid, reloadStates],
+    );
 
     return (
         <ThemedView style={styles.container} scroll>
@@ -273,16 +287,10 @@ const UserDeviceView = () => {
             />
 
             <ManualAscentFormModal
-                visible={formData !== null && formData !== undefined}
-                onClose={() => setFormUid(null)}
-                deviceAscent={
-                    formData ? { timeline: formData.timeline, measurement: formData.measurement, date: formDate } : undefined
-                }
-                onSaved={async (ascentId) => {
-                    if (!formUid) return;
-                    await setDeviceSessionState(db, formUid, "zapisana", ascentId);
-                    await reloadStates();
-                }}
+                visible={deviceAscent !== undefined}
+                onClose={closeForm}
+                deviceAscent={deviceAscent}
+                onSaved={onAscentSaved}
             />
         </ThemedView>
     );

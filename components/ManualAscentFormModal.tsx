@@ -9,7 +9,7 @@ import {
     KeyboardEvent,
     ActivityIndicator,
 } from "react-native";
-import { useEffect, useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import {randomUUID} from "expo-crypto";
 
 import ThemedButton from "./ThemedButton";
@@ -110,9 +110,18 @@ const ManualAscentFormModal = ({
     const [showNewRoute, setShowNewRoute] = useState(false);
     const [createdRoute, setCreatedRoute] = useState<CreatedRoute | null>(null);
 
-    // Przejście z urządzenia: data z sesji
+    // Przejście z urządzenia: przy otwarciu formularza domyślnie data z sesji (potem można ją zmienić)
+    const appliedSessionRef = useRef<string | null>(null);
     useEffect(() => {
-        if (visible && deviceAscent) setData(deviceAscent.date);
+        if (!visible) {
+            appliedSessionRef.current = null;
+            return;
+        }
+        const key = deviceAscent?.timeline.sessionUid ?? null;
+        if (deviceAscent && appliedSessionRef.current !== key) {
+            appliedSessionRef.current = key;
+            setData(deviceAscent.date);
+        }
     }, [visible, deviceAscent]);
 
     // Wybrany styl musi być dozwolony (np. po odpadnięciu RP znika z listy)
@@ -423,7 +432,8 @@ return (
     );
 };
 
-export default ManualAscentFormModal;
+// memo: rodzic (np. ekran urządzenia) może się często przerysowywać - formularz tylko przy zmianie propsów
+export default memo(ManualAscentFormModal);
 
 
 const styles = StyleSheet.create({

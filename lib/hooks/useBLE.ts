@@ -112,7 +112,9 @@ type MessageWaiter = {
     timer: ReturnType<typeof setTimeout>;
 };
 
-export const useBLE = () => {
+// liveData: false - widok bez danych na żywo (zwykły użytkownik). Bez tego stan czujników jest
+// przepisywany 10 razy na sekundę i cały ekran (razem z otwartymi formularzami) ciągle się przerysowuje.
+export const useBLE = ({ liveData = true }: { liveData?: boolean } = {}) => {
     const manager = getBleManager();
     const db = useSQLiteContext();
     const recorder = getSessionRecorder(db);
@@ -186,7 +188,7 @@ export const useBLE = () => {
     }, [isRecording, isSyncing]);
 
     useEffect(() => {
-        if (!connectedDevice) return;
+        if (!connectedDevice || !liveData) return;
         const uiInterval = setInterval(() => {
             if (latestSensorRef.current) {
                 setSensorData(latestSensorRef.current);
@@ -202,7 +204,7 @@ export const useBLE = () => {
             clearInterval(uiInterval);
             clearInterval(rateInterval);
         };
-    }, [connectedDevice]);
+    }, [connectedDevice, liveData]);
 
     const refreshSessions = useCallback(() => {
         queryClient.invalidateQueries({ queryKey: RECORDING_SESSIONS_QUERY_KEY });
