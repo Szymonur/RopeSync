@@ -14,8 +14,10 @@ import { encodeToBase64, base64ToArrayBuffer } from "../utils/base64";
 import {
     Calibration,
     Detection,
+    DeviceEventParams,
     DeviceMessage,
     DeviceSession,
+    DeviceSummaryHeader,
     REQUIRED_MTU,
     STATUS,
     parseNotification,
@@ -106,6 +108,22 @@ const formatDuration = (ms: number) => {
     return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 };
 
+// Podsumowanie sesji pobrane z urządzenia (GETSUM) - firmware 2.1+
+export interface DeviceSummary {
+    header: DeviceSummaryHeader;
+    events: DeviceEventParams[];
+    profile: [number, number][]; // [sekunda, wysokość m]
+}
+
+interface SummaryDownload {
+    uid: string;
+    header: DeviceSummaryHeader | null;
+    events: DeviceEventParams[];
+    profile: [number, number][];
+    lastDataMs: number;
+    resolve: (result: DeviceSummary | null, error?: string) => void;
+}
+
 type MessageWaiter = {
     predicate: (message: DeviceMessage) => boolean;
     resolve: (message: DeviceMessage | null) => void;
@@ -114,7 +132,9 @@ type MessageWaiter = {
 
 // liveData: false - widok bez danych na żywo (zwykły użytkownik). Bez tego stan czujników jest
 // przepisywany 10 razy na sekundę i cały ekran (razem z otwartymi formularzami) ciągle się przerysowuje.
-export const useBLE = ({ liveData = true }: { liveData?: boolean } = {}) => {
+// summaryMode: true - zwykły tryb urządzenia (MODE:USER): urządzenie samo liczy parametry przejścia,
+// telefon nie nagrywa próbek, tylko pobiera podsumowanie (GETSUM). false - tryb deweloperski (MODE:DEV).
+export const useBLE = ({ liveData = true, summaryMode = false }: { liveData?: boolean; summaryMode?: boolean } = {}) => {
     const manager = getBleManager();
     const db = useSQLiteContext();
     const recorder = getSessionRecorder(db);
@@ -149,6 +169,14 @@ export const useBLE = ({ liveData = true }: { liveData?: boolean } = {}) => {
     // Sesje już raz uzupełniane w tym połączeniu - bez zapętlenia, gdy danych brakuje także w urządzeniu
     const autoDownloadedRef = useRef<Set<string>>(new Set());
 
+    // --- Tryb podsumowań (firmware 2.1+, MODE:USER) ---
+    // null = jeszcze nie wiadomo / starszy firmware bez MODE (wtedy dotychczasowe pobieranie próbek)
+    const [summarySupported, setSummarySupported] = useState<boolean | null>(null);
+    const summaryActiveRef = useRef(false);
+    // Przejście trwające w urządzeniu (w trybie podsumowań telefon go nie nagrywa)
+    const [activeDeviceSession, setActiveDeviceSession] = useState<{ uid: string; startedAtMs: number } | null>(null);
+    const summaryDownloadRef = useRef<SummaryDownload | null>(null);
+
     // --- Nagrywanie ---
     const [recorderStats, setRecorderStats] = useState<RecorderStats>(recorder.getStats());
     const [isRecordingBusy, setIsRecordingBusy] = useState(false);
@@ -175,7 +203,12 @@ export const useBLE = ({ liveData = true }: { liveData?: boolean } = {}) => {
 
     useEffect(() => recorder.subscribe(setRecorderStats), [recorder]);
 
-    const isRecording = recorderStats.sessionId !== null && recorderStats.mode === "live";
+    const usesSummaries = summaryMode && summarySupported === true;
+    const isRecording = usesSummaries
+        ? activeDeviceSession !== null
+        : recorderStats.sessionId !== null && recorderStats.mode === "live";
+    // Początek trwającego przejścia (licznik czasu w widoku)
+    const activeStartedAtMs = usesSummaries ? activeDeviceSession?.startedAtMs ?? null : recorderStats.startedAtMs;
 
     // Ekran nie gaśnie podczas nagrania i synchronizacji (Android ogranicza aplikacje w tle)
     useEffect(() => {
@@ -387,6 +420,7 @@ export const useBLE = ({ liveData = true }: { liveData?: boolean } = {}) => {
 
     // Po połączeniu: dokończ sesje, które telefon zaczął zapisywać, a stracił łączność
     const completeInterruptedSessions = async (sessions: DeviceSession[]) => {
+        if (summaryActiveRef.current) return; // telefon nie nagrywał próbek - nie ma czego uzupełniać
         for (const session of sessions) {
             if (session.downloaded || autoDownloadedRef.current.has(session.uid)) continue;
             if (recorder.isRecording || downloadRef.current) return;
@@ -396,9 +430,63 @@ export const useBLE = ({ liveData = true }: { liveData?: boolean } = {}) => {
         }
     };
 
+    // --- Podsumowania sesji (firmware 2.1+) ---
+
+    const finishSummaryDownload = (result: DeviceSummary | null, error?: string) => {
+        const download = summaryDownloadRef.current;
+        if (!download) return;
+        summaryDownloadRef.current = null;
+        setDownloadingUid(null);
+        download.resolve(result, error);
+    };
+
+    // Pobiera podsumowanie przejścia (kilka KB zamiast tysięcy próbek). null = nie udało się.
+    const downloadSummary = (uid: string): Promise<{ summary: DeviceSummary | null; error?: string }> =>
+        new Promise((resolve) => {
+            if (!connectedDeviceRef.current || summaryDownloadRef.current || downloadRef.current) {
+                resolve({ summary: null, error: "BUSY_PHONE" });
+                return;
+            }
+            summaryDownloadRef.current = {
+                uid,
+                header: null,
+                events: [],
+                profile: [],
+                lastDataMs: Date.now(),
+                resolve: (summary, error) => resolve({ summary, error }),
+            };
+            setDownloadingUid(uid);
+            void sendData(`GETSUM:${uid}`, { silent: true }).then((sent) => {
+                if (!sent) finishSummaryDownload(null, "SEND");
+            });
+        });
+
+    // Telefon zapisał przejście - urządzenie oznacza sesję jako pobraną (usunie ją, gdy zabraknie miejsca)
+    const markSessionSaved = async (uid: string) => {
+        await sendData(`DONE:${uid}`, { silent: true });
+        await sendData("LIST", { silent: true });
+    };
+
+    // Przejście odrzucone w aplikacji - usuwamy je z pamięci urządzenia. false = urządzenie nie potwierdziło.
+    const deleteDeviceSession = async (uid: string): Promise<boolean> => {
+        const ackPromise = waitForMessage(
+            (m) => (m.type === "ackDel" && m.uid === uid) || (m.type === "error" && (m.code === "NOT_FOUND" || m.code === "BUSY")),
+        );
+        if (!(await sendData(`DEL:${uid}`, { silent: true }))) return false;
+        const ack = await ackPromise;
+        await sendData("LIST", { silent: true });
+        // NOT_FOUND: sesji już nie ma - cel osiągnięty
+        return ack?.type === "ackDel" || (ack?.type === "error" && ack.code === "NOT_FOUND");
+    };
+
     useEffect(() => {
         if (!downloadingUid) return;
         const timer = setInterval(() => {
+            const summaryDownload = summaryDownloadRef.current;
+            if (summaryDownload) {
+                if (Date.now() - summaryDownload.lastDataMs >= DOWNLOAD_STALL_MS) finishSummaryDownload(null, "TIMEOUT");
+                return;
+            }
             const download = downloadRef.current;
             if (!download || Date.now() - download.lastDataMs < DOWNLOAD_STALL_MS) return;
             abortDownload();
@@ -439,11 +527,56 @@ export const useBLE = ({ liveData = true }: { liveData?: boolean } = {}) => {
             case "session":
                 deviceSessionRef.current = message;
                 pendingLiveStartRef.current = false;
+                if (summaryActiveRef.current) {
+                    // Urządzenie zapisuje przejście samo - telefon tylko pokazuje, że trwa
+                    if (message.isNew) setDetections([]);
+                    setActiveDeviceSession({
+                        uid: message.uid,
+                        startedAtMs: message.isNew ? Date.now() : message.startUnixMs ?? Date.now(),
+                    });
+                    break;
+                }
                 void beginDeviceSession(message);
                 break;
             case "ackStop":
+                if (summaryActiveRef.current) {
+                    deviceSessionRef.current = null;
+                    setActiveDeviceSession(null);
+                    void sendData("LIST", { silent: true });
+                    break;
+                }
                 void finishLiveSession(message);
                 break;
+            case "ackMode":
+                summaryActiveRef.current = summaryMode && !message.developer;
+                setSummarySupported(true);
+                break;
+            case "summary": {
+                const download = summaryDownloadRef.current;
+                if (download && download.uid === message.summary.uid) {
+                    download.header = message.summary;
+                    download.lastDataMs = Date.now();
+                }
+                break;
+            }
+            case "eventParams": {
+                const download = summaryDownloadRef.current;
+                if (download && download.uid === message.uid) {
+                    download.events.push(message.event);
+                    download.lastDataMs = Date.now();
+                }
+                break;
+            }
+            case "profile": {
+                const download = summaryDownloadRef.current;
+                if (download && download.uid === message.uid) {
+                    message.heightsM.forEach((h, i) => {
+                        if (h !== null) download.profile.push([message.firstSecond + i, h]);
+                    });
+                    download.lastDataMs = Date.now();
+                }
+                break;
+            }
             case "link":
                 setClimberLinked(message.connected);
                 break;
@@ -473,7 +606,9 @@ export const useBLE = ({ liveData = true }: { liveData?: boolean } = {}) => {
                 break;
             }
             case "error":
-                if (message.code === "NOT_FOUND" || message.code === "BUSY") {
+                if (summaryDownloadRef.current && (message.code === "NOT_FOUND" || message.code === "BUSY")) {
+                    finishSummaryDownload(null, message.code);
+                } else if (message.code === "NOT_FOUND" || message.code === "BUSY") {
                     const manual = downloadRef.current?.auto === false;
                     void abortDownload();
                     if (manual) {
@@ -554,6 +689,16 @@ export const useBLE = ({ liveData = true }: { liveData?: boolean } = {}) => {
                 }
                 break;
             case "end": {
+                const summaryDownload = summaryDownloadRef.current;
+                if (summaryDownload && message.uid === summaryDownload.uid) {
+                    finishSummaryDownload(
+                        summaryDownload.header
+                            ? { header: summaryDownload.header, events: summaryDownload.events, profile: summaryDownload.profile }
+                            : null,
+                        summaryDownload.header ? undefined : "NO_SUMMARY",
+                    );
+                    break;
+                }
                 if (message.uid) {
                     void finishDownload(message.uid);
                     break;
@@ -674,6 +819,10 @@ export const useBLE = ({ liveData = true }: { liveData?: boolean } = {}) => {
         setClimberLinked(null);
         setDeviceSessions(null);
         setDetections([]);
+        setActiveDeviceSession(null);
+        setSummarySupported(null);
+        summaryActiveRef.current = false;
+        if (summaryDownloadRef.current) finishSummaryDownload(null, "DISCONNECTED");
     };
 
     // Przerwane połączenie: zamykamy otwartą sesję jako przerwaną (zapisane dane zostają)
@@ -771,8 +920,8 @@ export const useBLE = ({ liveData = true }: { liveData?: boolean } = {}) => {
 
             disconnectSubscriptionRef.current?.remove();
             disconnectSubscriptionRef.current = manager.onDeviceDisconnected(discovered.id, () => {
-                const wasRecording = recorder.activeMode === "live";
-                const onDevice = recorder.activeDeviceUid !== null;
+                const wasRecording = recorder.activeMode === "live" || (summaryActiveRef.current && deviceSessionRef.current !== null);
+                const onDevice = recorder.activeDeviceUid !== null || summaryActiveRef.current;
                 abortActiveSession();
                 cleanupConnection();
                 if (wasRecording) {
@@ -789,6 +938,14 @@ export const useBLE = ({ liveData = true }: { liveData?: boolean } = {}) => {
             // Wersja firmware, częstotliwość i odniesienie do podglądu (starszy firmware nie odpowie)
             // Najpierw data: urządzenie nie ma własnego zegara
             await sendData(`TIME:${Date.now()}`, { silent: true });
+            // Tryb urządzenia według konta: zwykły (podsumowania) albo deweloperski (surowe próbki).
+            // Firmware starszy niż 2.1 nie odpowie - zostaje dotychczasowe pobieranie próbek.
+            const modeAck = waitForMessage((m) => m.type === "ackMode");
+            await sendData(summaryMode ? "MODE:USER" : "MODE:DEV", { silent: true });
+            if (!(await modeAck)) {
+                summaryActiveRef.current = false;
+                setSummarySupported(false);
+            }
             await sendData("INFO", { silent: true });
             await sendData("LIST", { silent: true });
 
@@ -865,9 +1022,11 @@ export const useBLE = ({ liveData = true }: { liveData?: boolean } = {}) => {
 
     const startRecording = async () => {
         if (!connectedDeviceRef.current || recorder.isRecording || isSyncing || downloadRef.current) return;
+        if (summaryActiveRef.current && (deviceSessionRef.current || summaryDownloadRef.current)) return;
         setIsRecordingBusy(true);
         try {
-            pendingLiveStartRef.current = true;
+            // W trybie podsumowań telefon nie zakłada własnego nagrania
+            pendingLiveStartRef.current = !summaryActiveRef.current;
             const ackPromise = waitForMessage(
                 (m) => m.type === "ackStart" || (m.type === "error" && m.code === "NO_CLIMBER"),
             );
@@ -890,7 +1049,7 @@ export const useBLE = ({ liveData = true }: { liveData?: boolean } = {}) => {
     };
 
     const stopRecording = async () => {
-        if (recorder.activeMode !== "live") return;
+        if (recorder.activeMode !== "live" && !(summaryActiveRef.current && deviceSessionRef.current)) return;
         setIsRecordingBusy(true);
         try {
             // Sesję zamyka finishLiveSession po ACK:STOP - tak samo jak po wciśnięciu przycisku
@@ -988,6 +1147,13 @@ export const useBLE = ({ liveData = true }: { liveData?: boolean } = {}) => {
         deviceSessions,
         downloadingUid,
         downloadDeviceSession,
+        // Firmware 2.1+ w zwykłym trybie (null = jeszcze nie wiadomo)
+        summarySupported,
+        usesSummaries,
+        downloadSummary,
+        markSessionSaved,
+        deleteDeviceSession,
+        activeStartedAtMs,
         triggerSync,
         isSyncing,
         syncProgress,

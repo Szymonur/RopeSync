@@ -11,6 +11,9 @@
 // Wiadomości tekstowe: ACK:START:<tag>:<Hz>:<fw>, ACK:STOP:<tag>:<wysłane>:<przepełnienia>,
 //   ACK:RATE:<Hz>, ACK:TARE, INFO:<wersja>:<Hz>:<fw>, META:<n>, END,
 //   CAL:<tag>:<t_ms>:<load_tare_raw>:<load_counts_per_n>:<p0_pa>:<ref_qw>:<ref_qx>:<ref_qy>:<ref_qz>:<temp_c>
+// Firmware 2.1+ (zwykły tryb): urządzenie samo liczy parametry przejścia, telefon pobiera podsumowanie
+//   GETSUM:<uid> -> SUM, EV (zdarzenia z parametrami), PRF (profil wysokości 1 Hz), END:<uid>:<liczba EV>;
+//   DEL:<uid> -> ACK:DEL:<uid>; MODE:DEV|USER -> ACK:MODE:<DEV|USER>
 
 export const PROTOCOL_VERSION = 2;
 export const PACKET_TYPE_LIVE = 0x01;
@@ -109,6 +112,40 @@ export interface DeviceSession {
     events: number;
     downloaded: boolean;
     interrupted: boolean;
+    // Firmware 2.1+: maks. wysokość i liczba zdarzeń według typu (null = starszy firmware / brak barometru)
+    maxHeightM: number | null;
+    counts: { clip: number; fall: number; block: number; shortRope: number } | null;
+}
+
+// Podsumowanie sesji policzone przez urządzenie (SUM). Wysokości w m względem startu, czasy w ms od startu.
+export interface DeviceSummaryHeader {
+    uid: string;
+    startUnixMs: number | null;
+    durationMs: number;
+    maxHeightM: number | null;
+    maxHeightTMs: number;
+    maxForceN: number | null;
+    maxForceTMs: number;
+    minHeightM: number | null;
+    events: number;
+    lostPercent: number;
+    interrupted: boolean;
+    raw: boolean;
+    simulated: boolean;
+    firmware: string;
+}
+
+// Zdarzenie z parametrami (EV); ten sam nr może przyjść ponownie - obowiązuje ostatni
+export interface DeviceEventParams {
+    nr: number;
+    label: string;
+    tStartMs: number;
+    tEndMs: number;
+    heightM: number | null;
+    peakForceN: number | null;
+    fallDistanceM: number | null;
+    confidence: number; // 0-1
+    sound: boolean;
 }
 
 export type ParsedNotification =
@@ -154,7 +191,12 @@ export type DeviceMessage =
           interrupted: boolean;
           firmware: string | null;
       }
-    | { type: "end"; uid: string | null }
+    | { type: "end"; uid: string | null; events: number | null }
+    | { type: "ackMode"; developer: boolean }
+    | { type: "ackDel"; uid: string }
+    | { type: "summary"; summary: DeviceSummaryHeader }
+    | { type: "eventParams"; uid: string; event: DeviceEventParams }
+    | { type: "profile"; uid: string; firstSecond: number; heightsM: (number | null)[] }
     | { type: "unknown"; text: string };
 
 const toInt = (value: string | undefined): number => {
@@ -166,6 +208,12 @@ const toOptNumber = (value: string | undefined): number | null => {
     if (value === undefined || value.trim() === "") return null;
     const parsed = Number(value);
     return Number.isFinite(parsed) ? parsed : null;
+};
+
+// Centymetry z urządzenia -> metry; puste pole = nieznane
+const cmToM = (value: string | undefined): number | null => {
+    const parsed = toOptNumber(value);
+    return parsed === null ? null : parsed / 100;
 };
 
 // 0 = urządzenie nie znało daty
@@ -196,6 +244,10 @@ export const parseDeviceMessage = (text: string): DeviceMessage => {
                 return { type: "ackRate", sampleRateHz: toInt(parts[2]) };
             case "TARE":
                 return { type: "ackTare" };
+            case "MODE":
+                return { type: "ackMode", developer: parts[2] === "DEV" };
+            case "DEL":
+                return { type: "ackDel", uid: parts[2] ?? "" };
         }
     }
     if (parts[0] === "INFO") {
@@ -262,7 +314,59 @@ export const parseDeviceMessage = (text: string): DeviceMessage => {
                 events: toInt(parts[5]),
                 downloaded: parts[6] === "1",
                 interrupted: parts[7] === "1",
+                maxHeightM: cmToM(parts[8]),
+                counts:
+                    parts.length >= 13
+                        ? { clip: toInt(parts[9]), fall: toInt(parts[10]), block: toInt(parts[11]), shortRope: toInt(parts[12]) }
+                        : null,
             },
+        };
+    }
+    if (parts[0] === "SUM") {
+        const flags = toInt(parts[11]);
+        return {
+            type: "summary",
+            summary: {
+                uid: parts[1] ?? "",
+                startUnixMs: toUnixMs(parts[2]),
+                durationMs: toInt(parts[3]),
+                maxHeightM: cmToM(parts[4]),
+                maxHeightTMs: toInt(parts[5]),
+                maxForceN: toOptNumber(parts[6]),
+                maxForceTMs: toInt(parts[7]),
+                minHeightM: cmToM(parts[8]),
+                events: toInt(parts[9]),
+                lostPercent: toInt(parts[10]),
+                interrupted: (flags & 1) !== 0,
+                raw: (flags & 2) !== 0,
+                simulated: (flags & 4) !== 0,
+                firmware: parts.slice(12).join(":") || "unknown",
+            },
+        };
+    }
+    if (parts[0] === "EV") {
+        return {
+            type: "eventParams",
+            uid: parts[1] ?? "",
+            event: {
+                nr: toInt(parts[2]),
+                label: parts[3] ?? "unknown",
+                tStartMs: toInt(parts[4]),
+                tEndMs: toInt(parts[5]),
+                heightM: cmToM(parts[6]),
+                peakForceN: toOptNumber(parts[7]),
+                fallDistanceM: cmToM(parts[8]),
+                confidence: toInt(parts[9]) / 100,
+                sound: parts[10] === "1",
+            },
+        };
+    }
+    if (parts[0] === "PRF") {
+        return {
+            type: "profile",
+            uid: parts[1] ?? "",
+            firstSecond: toInt(parts[2]),
+            heightsM: (parts[3] ?? "").split(",").filter((v) => v !== "").map((v) => cmToM(v)),
         };
     }
     if (parts[0] === "SES_END") return { type: "deviceSessionsEnd" };
@@ -280,7 +384,7 @@ export const parseDeviceMessage = (text: string): DeviceMessage => {
             firmware: hasUid ? parts.slice(7).join(":") || null : null,
         };
     }
-    if (parts[0] === "END") return { type: "end", uid: parts[1] || null };
+    if (parts[0] === "END") return { type: "end", uid: parts[1] || null, events: toOptNumber(parts[2]) };
     return { type: "unknown", text };
 };
 

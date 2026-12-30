@@ -3,7 +3,7 @@ import Ionicons from "@expo/vector-icons/Ionicons";
 
 import ThemedText from "../ThemedText";
 import { Colors } from "../../constants/Colors";
-import { countEvents } from "../../lib/recording/heightline";
+import { countEvents, EventCounts as Counts } from "../../lib/recording/heightline";
 
 // Ikonki zdarzeń przejścia (wpinki, odpadnięcia, bloki, krótka lina) - żeby odróżnić przejścia na liście
 
@@ -14,8 +14,9 @@ const ITEMS = [
     { key: "shortRope", icon: "warning-outline", color: Colors.warn, one: "krótka lina", many: "krótka lina" },
 ] as const;
 
-const EventCounts = ({ events }: { events: { type: string }[] }) => {
-    const counts = countEvents(events);
+// events - zdarzenia przebiegu; counts - gotowe liczby (lista sesji z urządzenia, bez pobierania)
+const EventCounts = ({ events, counts: given }: { events?: { type: string }[]; counts?: Counts }) => {
+    const counts = given ?? countEvents(events ?? []);
     const visible = ITEMS.filter((i) => counts[i.key] > 0);
     if (visible.length === 0) return <ThemedText style={styles.none}>Bez zdarzeń</ThemedText>;
     return (

@@ -4,6 +4,7 @@ import {
     buildMeasurement,
     buildTimeline,
     countEvents,
+    heightlineFromDevice,
     parseTimeline,
     SessionPoint,
     smoothAltitude,
@@ -171,5 +172,89 @@ describe("simulateClimb", () => {
         expect(fall.fallDistanceM).toBeGreaterThan(1.5);
         expect(fall.peakForceN).toBeGreaterThan(2000);
         expect(s.routeLengthM).toBeGreaterThan(9.5);
+    });
+});
+
+describe("heightlineFromDevice - podsumowanie policzone przez urządzenie", () => {
+    const header = {
+        uid: "0a1b2c3d",
+        startUnixMs: Date.UTC(2027, 0, 5, 17, 20),
+        durationMs: 412500,
+        maxHeightM: 14.6,
+        maxHeightTMs: 301200,
+        maxForceN: 3120,
+        minHeightM: -0.12,
+        lostPercent: 3,
+        simulated: false,
+        firmware: "2.1.0",
+    };
+    const ev = (nr: number, label: string, tStartMs: number, tEndMs: number, extra: Record<string, number | null> = {}) => ({
+        nr,
+        label,
+        tStartMs,
+        tEndMs,
+        heightM: 5,
+        peakForceN: 100,
+        fallDistanceM: null,
+        confidence: 0.9,
+        ...extra,
+    });
+
+    it("zdarzenia, stanowisko, profil i pomiar w formacie v2", () => {
+        const { timeline, measurement } = heightlineFromDevice(
+            {
+                header,
+                events: [
+                    ev(2, "fall", 140000, 142300, { heightM: 8.2, peakForceN: 3120, fallDistanceM: 3.4 }),
+                    ev(1, "clip", 25100, 26400, { heightM: 2.5, peakForceN: 110 }),
+                    ev(3, "climbing", 0, 1000),
+                ],
+                profile: [[1, 0.3], [0, 0]],
+            },
+            0,
+        );
+        expect(parseTimeline(timeline)).not.toBeNull();
+        expect(timeline.startTime).toBe("2027-01-05T17:20:00.000Z");
+        expect(timeline.durationS).toBe(412.5);
+        expect(timeline.routeLengthM).toBe(14.6);
+        expect(timeline.anchor).toEqual({ tS: 301.2, heightM: 14.6 });
+        expect(timeline.events.map((e) => e.type)).toEqual(["clip", "fall"]);
+        expect(timeline.events[1]).toMatchObject({ heightM: 8.2, peakForceN: 3120, fallDistanceM: 3.4 });
+        expect(timeline.events[0].fallDistanceM).toBeUndefined();
+        expect(timeline.profile).toEqual([[0, 0], [1, 0.3]]);
+        expect(measurement).toMatchObject({
+            id_sesji: `0a1b2c3d-${header.startUnixMs}`,
+            id_urzadzenia: "0a1b2c3d",
+            max_wysokosc: 14.6,
+            min_wysokosc: -0.12,
+            max_sila: 3120,
+            liczba_zdarzen: 2,
+            utracone_proc: 3,
+            oprogramowanie: "2.1.0",
+        });
+        expect(allowedStyles(["OS", "Flash", "RP", "AF", "TR"], timeline)).toEqual(["AF", "TR"]);
+    });
+
+    it("wznowione zdarzenie (ten sam numer) - obowiązuje ostatnia wersja", () => {
+        const { timeline } = heightlineFromDevice(
+            { header, events: [ev(1, "block", 150000, 160000), ev(1, "block", 150000, 170000)], profile: [] },
+            0,
+        );
+        expect(timeline.events).toHaveLength(1);
+        expect(timeline.events[0].tEndS).toBe(170);
+        expect(timeline.profile).toBeUndefined();
+    });
+
+    it("bez daty i bez barometru", () => {
+        const fallback = Date.UTC(2027, 0, 6, 10, 0);
+        const { timeline, measurement } = heightlineFromDevice(
+            { header: { ...header, startUnixMs: null, maxHeightM: null, minHeightM: null, simulated: true }, events: [], profile: [] },
+            fallback,
+        );
+        expect(timeline.startTime).toBe(new Date(fallback).toISOString());
+        expect(timeline.anchor).toBeNull();
+        expect(timeline.routeLengthM).toBeNull();
+        expect(timeline.source).toBe("simulation");
+        expect(measurement.id_sesji).toBe(`0a1b2c3d-${fallback}`);
     });
 });

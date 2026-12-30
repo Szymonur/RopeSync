@@ -1,4 +1,5 @@
 // Heightline: przebieg przejścia z urządzenia RopeSync w formacie timeline_data v2.
+// heightlineFromDevice - z podsumowania urządzenia (zwykły tryb); summarizeSession - z surowych próbek (tryb deweloperski).
 // Czyste funkcje bez zależności od Expo - testowane w Node (lib/recording/__tests__).
 //
 // Dwa źródła danych, jeden wynik:
@@ -314,4 +315,97 @@ export const parseTimeline = (value: unknown): TimelineV2 | null => {
     const t = data as Partial<TimelineV2>;
     if (t.version !== 2 || !Array.isArray(t.events)) return null;
     return t as TimelineV2;
+};
+
+// --- Podsumowanie policzone przez urządzenie asekurującego (firmware 2.1+, GETSUM) ---
+
+// Typy strukturalne (bez importu z lib/ble, żeby moduł został niezależny od protokołu)
+export interface DeviceSummaryInput {
+    header: {
+        uid: string;
+        startUnixMs: number | null;
+        durationMs: number;
+        maxHeightM: number | null;
+        maxHeightTMs: number;
+        maxForceN: number | null;
+        minHeightM: number | null;
+        lostPercent: number;
+        simulated: boolean;
+        firmware: string;
+    };
+    events: {
+        nr: number;
+        label: string;
+        tStartMs: number;
+        tEndMs: number;
+        heightM: number | null;
+        peakForceN: number | null;
+        fallDistanceM: number | null;
+        confidence: number;
+    }[];
+    // [sekunda od startu, wysokość m]
+    profile: [number, number][];
+}
+
+export interface DeviceHeightline {
+    summary: SessionSummary;
+    timeline: TimelineV2;
+    measurement: ReturnType<typeof buildMeasurement>;
+}
+
+// Urządzenie liczy parametry według HEIGHTLINE_RULES - tu tylko zmiana jednostek i układu.
+// fallbackStartMs: chwila pobrania, gdy urządzenie nie znało daty (telefon nie był podłączony od włączenia).
+export const heightlineFromDevice = (input: DeviceSummaryInput, fallbackStartMs: number): DeviceHeightline => {
+    const { header } = input;
+    // Ten sam numer zdarzenia może przyjść kilka razy (zdarzenie wznowione) - obowiązuje ostatni
+    const byNr = new Map<number, DeviceSummaryInput["events"][number]>();
+    for (const e of input.events) byNr.set(e.nr, e);
+
+    const events: HeightlineEvent[] = [];
+    for (const e of [...byNr.values()].sort((a, b) => a.tStartMs - b.tStartMs)) {
+        if (!isHeightlineType(e.label)) continue;
+        const event: HeightlineEvent = {
+            type: e.label,
+            tStartS: round(e.tStartMs / 1000, 2),
+            tEndS: round(Math.max(e.tStartMs, e.tEndMs) / 1000, 2),
+            heightM: e.heightM === null ? null : round(e.heightM, 2),
+            peakForceN: e.peakForceN === null ? null : round(e.peakForceN, 1),
+            confidence: round(e.confidence, 2),
+        };
+        if (e.label === "fall") event.fallDistanceM = e.fallDistanceM === null ? null : round(e.fallDistanceM, 2);
+        events.push(event);
+    }
+
+    const anchor =
+        header.maxHeightM === null ? null : { tS: round(header.maxHeightTMs / 1000, 2), heightM: round(header.maxHeightM, 2) };
+    const profile = [...input.profile]
+        .sort((a, b) => a[0] - b[0])
+        .map(([t, h]): [number, number] => [round(t, 0), round(h, 2)]);
+
+    const summary: SessionSummary = {
+        events,
+        anchor,
+        routeLengthM: anchor ? round(Math.max(0, anchor.heightM), 2) : null,
+        minHeightM: header.minHeightM === null ? null : round(header.minHeightM, 2),
+        maxForceN: header.maxForceN === null ? null : round(header.maxForceN, 1),
+        profile,
+    };
+    const startTimeMs = header.startUnixMs ?? fallbackStartMs;
+    const timeline = buildTimeline({
+        sessionUid: header.uid,
+        startTimeMs,
+        durationMs: header.durationMs,
+        summary,
+        source: header.simulated ? "simulation" : "device",
+    });
+    const measurement = buildMeasurement({
+        timeline,
+        // Numer sesji w urządzeniu + chwila startu: unikalne także między urządzeniami
+        measurementId: `${header.uid}-${startTimeMs}`,
+        deviceId: header.uid,
+        summary,
+        lostPercent: header.lostPercent,
+        firmware: header.firmware,
+    });
+    return { summary, timeline, measurement };
 };

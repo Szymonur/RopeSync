@@ -17,7 +17,8 @@ import { useTheme } from "../../contexts/ThemeContext";
 import EventCounts from "./EventCounts";
 import SessionPreviewModal from "./SessionPreviewModal";
 import ManualAscentFormModal from "../ManualAscentFormModal";
-import { buildSessionHeightline, SessionHeightline } from "../../lib/recording/sessionTimeline";
+import { buildSessionHeightline } from "../../lib/recording/sessionTimeline";
+import { heightlineFromDevice, TimelineV2, buildMeasurement } from "../../lib/recording/heightline";
 import {
     DeviceSessionState,
     getDeviceSessionStates,
@@ -30,6 +31,20 @@ import {
 // i narzędzi do nagrywania - te są w widoku deweloperskim.
 
 const pad = (n: number) => String(n).padStart(2, "0");
+
+// Przebieg przejścia do podglądu i zapisu - z podsumowania urządzenia albo z pobranych próbek
+type SessionPreview = { timeline: TimelineV2; measurement: ReturnType<typeof buildMeasurement> };
+
+// Podsumowania pobrane w tym uruchomieniu aplikacji (urządzenie trzyma sesję do DONE / DEL)
+const previewCache = new Map<string, SessionPreview>();
+
+const SUMMARY_ERRORS: Record<string, string> = {
+    BUSY: "Trwa przejście. Pobierz je po zakończeniu.",
+    NOT_FOUND: "Tego przejścia nie ma już w pamięci urządzenia.",
+    TIMEOUT: "Urządzenie przestało odpowiadać. Spróbuj ponownie.",
+    DISCONNECTED: "Połączenie z urządzeniem zostało przerwane.",
+    NO_SUMMARY: "Urządzenie nie przysłało podsumowania przejścia.",
+};
 
 const formatDate = (ms: number | null) => {
     if (ms === null) return "Data nieznana";
@@ -64,23 +79,27 @@ const UserDeviceView = () => {
         climberLinked,
         isRecording,
         isRecordingBusy,
-        recorderStats,
+        activeStartedAtMs,
         startRecording,
         stopRecording,
         deviceSessions,
         downloadingUid,
         syncProgress,
         downloadDeviceSession,
-    } = useBLE({ liveData: false });
+        usesSummaries,
+        downloadSummary,
+        markSessionSaved,
+        deleteDeviceSession,
+    } = useBLE({ liveData: false, summaryMode: true });
 
-    const elapsedMs = useElapsed(isRecording ? recorderStats.startedAtMs : null);
+    const elapsedMs = useElapsed(isRecording ? activeStartedAtMs : null);
     const busy = isRecordingBusy || downloadingUid !== null;
 
     const db = useSQLiteContext();
     // Sesje już zapisane jako przejście albo odrzucone - nie pokazujemy ich na liście
     const [sessionStates, setSessionStates] = useState<Map<string, DeviceSessionState>>(new Map());
-    // Heightline policzony z sesji pobranej do telefonu (uid sesji w urządzeniu -> wynik)
-    const [heightlines, setHeightlines] = useState<Record<string, SessionHeightline>>({});
+    // Przebieg przejścia (uid sesji w urządzeniu -> wynik)
+    const [heightlines, setHeightlines] = useState<Record<string, SessionPreview>>(() => Object.fromEntries(previewCache));
     const [previewUid, setPreviewUid] = useState<string | null>(null);
     const [formUid, setFormUid] = useState<string | null>(null);
     const pendingPreviewRef = useRef<string | null>(null);
@@ -97,10 +116,9 @@ const UserDeviceView = () => {
         [deviceSessions, sessionStates],
     );
 
-    // Po pobraniu sesji do telefonu liczymy jej Heightline (ikonki w liście + podgląd).
-    // Docelowo te dane przyśle gotowe urządzenie asekurującego (podsumowanie zamiast próbek).
+    // Starszy firmware (bez podsumowań): po pobraniu próbek do telefonu liczymy Heightline tutaj
     useEffect(() => {
-        if (downloadingUid !== null || isRecording) return;
+        if (usesSummaries || downloadingUid !== null || isRecording) return;
         let cancelled = false;
         (async () => {
             for (const session of visibleSessions) {
@@ -124,16 +142,31 @@ const UserDeviceView = () => {
             cancelled = true;
         };
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [visibleSessions, downloadingUid, isRecording, db]);
+    }, [visibleSessions, downloadingUid, isRecording, db, usesSummaries]);
 
     // Kliknięcie w przejście: podgląd od razu albo najpierw pobranie z urządzenia
-    const openSession = (uid: string) => {
+    const openSession = async (uid: string) => {
         if (heightlines[uid]) {
             setPreviewUid(uid);
             return;
         }
-        pendingPreviewRef.current = uid;
-        downloadDeviceSession(uid);
+        if (!usesSummaries) {
+            pendingPreviewRef.current = uid;
+            downloadDeviceSession(uid);
+            return;
+        }
+        const { summary, error } = await downloadSummary(uid);
+        if (!summary) {
+            if (error !== "BUSY_PHONE") {
+                Alert.alert("Nie pobrano przejścia", SUMMARY_ERRORS[error ?? ""] ?? "Spróbuj ponownie.");
+            }
+            return;
+        }
+        const result = heightlineFromDevice(summary, Date.now());
+        const preview = { timeline: result.timeline, measurement: result.measurement };
+        previewCache.set(uid, preview);
+        setHeightlines((prev) => ({ ...prev, [uid]: preview }));
+        setPreviewUid(uid);
     };
 
     const discardSession = (uid: string) => {
@@ -143,9 +176,12 @@ const UserDeviceView = () => {
                 text: "Odrzuć",
                 style: "destructive",
                 onPress: async () => {
-                    await setDeviceSessionState(db, uid, "odrzucona");
                     setPreviewUid(null);
+                    // Znika z listy od razu; z pamięci urządzenia usuwa je DEL (starszy firmware - tylko lokalnie)
+                    await setDeviceSessionState(db, uid, "odrzucona");
                     await reloadStates();
+                    previewCache.delete(uid);
+                    if (usesSummaries) await deleteDeviceSession(uid);
                 },
             },
         ]);
@@ -168,8 +204,11 @@ const UserDeviceView = () => {
             if (!formUid) return;
             await setDeviceSessionState(db, formUid, "zapisana", ascentId);
             await reloadStates();
+            previewCache.delete(formUid);
+            // Urządzenie oznacza sesję jako zapisaną (zwolni miejsce, gdy będzie potrzebne)
+            if (usesSummaries) await markSessionSaved(formUid);
         },
-        [db, formUid, reloadStates],
+        [db, formUid, reloadStates, usesSummaries, markSessionSaved],
     );
 
     return (
@@ -264,7 +303,7 @@ const UserDeviceView = () => {
                                     session={session}
                                     heightline={heightlines[session.uid] ?? null}
                                     downloading={downloadingUid === session.uid}
-                                    progress={syncProgress}
+                                    progress={usesSummaries ? 0 : syncProgress}
                                     disabled={busy || isRecording}
                                     onOpen={() => openSession(session.uid)}
                                     onDiscard={() => discardSession(session.uid)}
@@ -306,14 +345,14 @@ const SessionRow = ({
     onDiscard,
 }: {
     session: DeviceSession;
-    heightline: SessionHeightline | null;
+    heightline: SessionPreview | null;
     downloading: boolean;
     progress: number;
     disabled: boolean;
     onOpen: () => void;
     onDiscard: () => void;
 }) => {
-    const height = heightline?.timeline.routeLengthM;
+    const height = heightline ? heightline.timeline.routeLengthM : session.maxHeightM;
     return (
         <View style={styles.sessionRow}>
             <TouchableOpacity style={styles.rowText} onPress={onOpen} disabled={disabled}>
@@ -321,11 +360,15 @@ const SessionRow = ({
                     {formatDate(session.startUnixMs)} · {formatDuration(session.durationMs)}
                     {typeof height === "number" ? ` · ${height.toFixed(1)} m` : ""}
                 </ThemedText>
-                {heightline ? (
+                {downloading ? (
+                    <ThemedText style={styles.muted}>{progress > 0 ? `Pobieranie… ${progress}%` : "Pobieranie…"}</ThemedText>
+                ) : heightline ? (
                     <EventCounts events={heightline.timeline.events} />
+                ) : session.counts ? (
+                    <EventCounts counts={session.counts} />
                 ) : (
                     <ThemedText style={styles.muted}>
-                        {downloading ? `Pobieranie… ${progress}%` : `zdarzenia: ${session.events}${session.interrupted ? " · przerwane" : ""}`}
+                        {`zdarzenia: ${session.events}${session.interrupted ? " · przerwane" : ""}`}
                     </ThemedText>
                 )}
             </TouchableOpacity>
