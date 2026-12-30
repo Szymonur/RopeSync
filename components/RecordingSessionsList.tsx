@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useState } from "react";
 import { Alert, StyleSheet, View } from "react-native";
 import ThemedText from "./ThemedText";
 import ThemedButton from "./ThemedButton";
@@ -6,9 +6,11 @@ import {
     useDeleteRecordingSession,
     useExportRecordingSession,
     useRecordingSessions,
+    useSessionComparison,
 } from "../lib/hooks/useRecordingSessions";
 import { canSaveToFolder } from "../lib/recording/exportSession";
 import type { SessionListItem } from "../lib/recording/recordingStore";
+import { detectionName } from "../constants/detections";
 
 const STATUS_LABELS: Record<SessionListItem["status"], string> = {
     recording: "nagrywanie",
@@ -36,7 +38,35 @@ const lossPercent = (session: SessionListItem) => {
         : "";
 };
 
+// Zdarzenia wykryte przez model na tle oznaczonych ręcznie
+const Comparison = ({ sessionId }: { sessionId: string }) => {
+    const { data, isLoading, error } = useSessionComparison(sessionId, true);
+    if (isLoading) return <ThemedText style={styles.itemText}>Liczenie...</ThemedText>;
+    if (error || !data) return <ThemedText style={styles.itemText}>Nie udało się policzyć skuteczności.</ThemedText>;
+    const rows = data.rows.filter((r) => r.manual > 0 || r.falseAlarms > 0);
+    return (
+        <View style={styles.comparison}>
+            {rows.length === 0 && <ThemedText style={styles.itemText}>Brak zdarzeń do porównania.</ThemedText>}
+            {rows.map((r) => (
+                <ThemedText key={r.label} style={styles.itemText}>
+                    {detectionName(r.label)}:{" "}
+                    {data.hasManual
+                        ? `wykryte ${r.detected} z ${r.manual} · fałszywe: ${r.falseAlarms}` +
+                          (r.medianDelayMs === null ? "" : ` · opóźnienie: ${(r.medianDelayMs / 1000).toFixed(1)} s`)
+                        : `wykryte: ${r.falseAlarms}`}
+                </ThemedText>
+            ))}
+            {!data.hasManual && (
+                <ThemedText style={styles.itemText}>
+                    Oznaczaj zdarzenia ręcznie w trakcie sesji, żeby zobaczyć skuteczność modelu.
+                </ThemedText>
+            )}
+        </View>
+    );
+};
+
 const RecordingSessionsList = () => {
+    const [comparedId, setComparedId] = useState<string | null>(null);
     const { data: sessions = [], isLoading } = useRecordingSessions();
     const exportMutation = useExportRecordingSession();
     const deleteMutation = useDeleteRecordingSession();
@@ -90,7 +120,7 @@ const RecordingSessionsList = () => {
                 return (
                     <View key={session.id_sesji} style={styles.item}>
                         <ThemedText style={styles.itemTitle}>
-                            {formatDateTime(session.rozpoczeto_ms)} · {session.tryb === "live" ? "na żywo" : "synchronizacja"}
+                            {formatDateTime(session.rozpoczeto_ms)} · {session.tryb === "live" ? "na żywo" : "z pamięci urządzenia"}
                         </ThemedText>
                         <ThemedText style={styles.itemText}>
                             {STATUS_LABELS[session.status]} · {session.zrodlo === "synthetic" ? "dane generowane" : "czujniki"} ·{" "}
@@ -101,8 +131,21 @@ const RecordingSessionsList = () => {
                             próbki: {session.liczba_probek} · zgubione: {session.utracone_probki}
                             {lossPercent(session)} · zdarzenia:{" "}
                             {session.liczba_zdarzen}
+                            {session.id_urzadzenia ? ` · wykryte przez model: ${session.liczba_wykryc}` : ""}
                             {session.wyeksportowano_ms ? " · wyeksportowano" : ""}
                         </ThemedText>
+
+                        {session.id_urzadzenia && exportable && (
+                            <ThemedButton
+                                onPress={() => setComparedId(comparedId === session.id_sesji ? null : session.id_sesji)}
+                                style={[styles.actionButton, { flex: 0, backgroundColor: "#555" }]}
+                            >
+                                <ThemedText style={styles.buttonText}>
+                                    {comparedId === session.id_sesji ? "Ukryj skuteczność" : "Skuteczność modelu"}
+                                </ThemedText>
+                            </ThemedButton>
+                        )}
+                        {comparedId === session.id_sesji && <Comparison sessionId={session.id_sesji} />}
 
                         <View style={styles.actions}>
                             {canSaveToFolder && (
@@ -151,6 +194,7 @@ const styles = StyleSheet.create({
     item: { padding: 10, borderRadius: 10, backgroundColor: "rgba(0,0,0,0.2)", marginBottom: 10 },
     itemTitle: { fontWeight: "bold", marginBottom: 2 },
     itemText: { fontSize: 13, opacity: 0.85 },
+    comparison: { paddingVertical: 6 },
     actions: { flexDirection: "row", gap: 6, marginTop: 4 },
     actionButton: { flex: 1, paddingHorizontal: 4, marginVertical: 4 },
     buttonText: { color: "white", textAlign: "center", fontSize: 13 },

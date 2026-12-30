@@ -1,8 +1,8 @@
 import type { SQLiteDatabase } from "expo-sqlite";
-import type { Calibration, DeviceSample } from "../ble/protocol";
+import type { Calibration, Detection, DeviceSample, ModelPrediction } from "../ble/protocol";
 import type { DerivedValues } from "./derive";
 
-// Operacje SQLite na sesjach pomiarowych (tabele z migracji 9 i 10 w database/db.ts)
+// Operacje SQLite na sesjach pomiarowych (tabele z migracji 9-11 w database/db.ts)
 
 export type SessionMode = "live" | "sync";
 export type SessionSource = "synthetic" | "sensor";
@@ -30,10 +30,33 @@ export interface MeasurementSession {
     wyeksportowano_ms: number | null;
     // Wersja protokołu BLE (null = sesje sprzed migracji 10, czyli v1)
     protokol: number | null;
+    // Numer sesji w pamięci urządzenia asekurującego (null = nagrania sprzed migracji 11)
+    id_urzadzenia: string | null;
+}
+
+// Zdarzenie wykryte przez model; czasy w osi próbek (zegar ESP), nie telefonu
+export interface DetectionRow {
+    nr: number;
+    etykieta: string;
+    t_start_ms: number;
+    t_end_ms: number | null;
+    pewnosc: number;
+    dzwiek: number;
+}
+
+export interface PredictionRow {
+    t_device_ms: number;
+    p_block: number;
+    p_climbing: number;
+    p_clip: number;
+    p_fall: number;
+    p_short_rope: number;
+    spoznione: number;
 }
 
 export interface SessionListItem extends MeasurementSession {
     liczba_zdarzen: number;
+    liczba_wykryc: number;
 }
 
 export interface SessionEvent {
@@ -114,12 +137,13 @@ export async function createSession(
         sampleRateHz: number | null;
         mtu: number | null;
         protocolVersion: number;
+        deviceUid: string | null;
     },
 ): Promise<void> {
     await db.runAsync(
         `INSERT INTO Sesje_pomiarowe
-            (id_sesji, id_uzytkownika, tryb, zrodlo, status, rozpoczeto_ms, firmware, czestotliwosc_hz, mtu, protokol)
-         VALUES (?, ?, ?, ?, 'recording', ?, ?, ?, ?, ?)`,
+            (id_sesji, id_uzytkownika, tryb, zrodlo, status, rozpoczeto_ms, firmware, czestotliwosc_hz, mtu, protokol, id_urzadzenia)
+         VALUES (?, ?, ?, ?, 'recording', ?, ?, ?, ?, ?, ?)`,
         [
             session.id,
             session.userId,
@@ -130,6 +154,7 @@ export async function createSession(
             session.sampleRateHz,
             session.mtu,
             session.protocolVersion,
+            session.deviceUid,
         ],
     );
 }
@@ -320,10 +345,106 @@ export async function closeOpenIntervals(db: SQLiteDatabase, sessionId: string, 
     );
 }
 
+// --- Urządzenie asekurującego: wykrycia modelu i uzupełnianie sesji ---
+
+// Zdarzenie przychodzi przy początku i przy końcu; pobranie z pamięci powtarza je w całości
+export async function upsertDetection(db: SQLiteDatabase, sessionId: string, d: Detection): Promise<void> {
+    await db.runAsync(
+        `INSERT INTO Detekcje_sesji (id_sesji, nr, etykieta, t_start_ms, t_end_ms, pewnosc, dzwiek)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (id_sesji, nr) DO UPDATE SET
+            etykieta = excluded.etykieta, t_start_ms = excluded.t_start_ms,
+            t_end_ms = COALESCE(excluded.t_end_ms, t_end_ms),
+            pewnosc = excluded.pewnosc, dzwiek = excluded.dzwiek`,
+        [sessionId, d.nr, d.label, d.tStartMs, d.tEndMs, d.confidence, d.sound ? 1 : 0],
+    );
+}
+
+export async function insertPredictions(
+    db: SQLiteDatabase,
+    sessionId: string,
+    predictions: ModelPrediction[],
+): Promise<void> {
+    for (let i = 0; i < predictions.length; i += INSERT_CHUNK) {
+        const part = predictions.slice(i, i + INSERT_CHUNK);
+        await db.runAsync(
+            `INSERT OR IGNORE INTO Predykcje_sesji
+                (id_sesji, t_device_ms, p_block, p_climbing, p_clip, p_fall, p_short_rope, spoznione)
+             VALUES ${part.map(() => "(?, ?, ?, ?, ?, ?, ?, ?)").join(", ")}`,
+            part.flatMap((p) => [sessionId, p.tDeviceMs, ...p.scores, p.late ? 1 : 0]),
+        );
+    }
+}
+
+export async function getSessionDetections(db: SQLiteDatabase, sessionId: string): Promise<DetectionRow[]> {
+    return db.getAllAsync<DetectionRow>(
+        "SELECT nr, etykieta, t_start_ms, t_end_ms, pewnosc, dzwiek FROM Detekcje_sesji WHERE id_sesji = ? ORDER BY t_start_ms, nr",
+        [sessionId],
+    );
+}
+
+export async function getSessionPredictions(db: SQLiteDatabase, sessionId: string): Promise<PredictionRow[]> {
+    return db.getAllAsync<PredictionRow>(
+        `SELECT t_device_ms, p_block, p_climbing, p_clip, p_fall, p_short_rope, spoznione
+         FROM Predykcje_sesji WHERE id_sesji = ? ORDER BY t_device_ms`,
+        [sessionId],
+    );
+}
+
+export async function getSessionByDeviceUid(db: SQLiteDatabase, uid: string): Promise<MeasurementSession | null> {
+    return db.getFirstAsync<MeasurementSession>("SELECT * FROM Sesje_pomiarowe WHERE id_urzadzenia = ?", [uid]);
+}
+
+// Pierwszy brakujący numer próbki (0, gdy brakuje początku; ostatni + 1, gdy nie ma luk)
+export async function getFirstMissingSeq(db: SQLiteDatabase, sessionId: string): Promise<number> {
+    const start = await db.getFirstAsync<{ seq: number }>(
+        "SELECT seq FROM Probki_sesji WHERE id_sesji = ? AND seq = 0",
+        [sessionId],
+    );
+    if (!start) return 0;
+    const row = await db.getFirstAsync<{ seq: number }>(
+        `SELECT p.seq + 1 AS seq FROM Probki_sesji p
+         WHERE p.id_sesji = ? AND NOT EXISTS
+            (SELECT 1 FROM Probki_sesji n WHERE n.id_sesji = p.id_sesji AND n.seq = p.seq + 1)
+         ORDER BY p.seq LIMIT 1`,
+        [sessionId],
+    );
+    return row?.seq ?? 0;
+}
+
+export async function reopenSession(db: SQLiteDatabase, sessionId: string): Promise<void> {
+    await db.runAsync("UPDATE Sesje_pomiarowe SET status = 'recording' WHERE id_sesji = ?", [sessionId]);
+}
+
+// Po pobraniu z urządzenia liczniki wynikają z tego, co faktycznie jest w bazie
+export async function finishDownloadedSession(
+    db: SQLiteDatabase,
+    sessionId: string,
+    result: { totalSamples: number; interrupted: boolean },
+): Promise<{ stored: number; missing: number }> {
+    const row = await db.getFirstAsync<{ stored: number; lastMs: number | null }>(
+        "SELECT COUNT(*) AS stored, MAX(t_device_ms) AS lastMs FROM Probki_sesji WHERE id_sesji = ?",
+        [sessionId],
+    );
+    const stored = row?.stored ?? 0;
+    // Po restarcie urządzenia telefon może mieć więcej próbek niż ono
+    const total = Math.max(result.totalSamples, stored);
+    const missing = total - stored;
+    await db.runAsync(
+        `UPDATE Sesje_pomiarowe
+         SET status = ?, liczba_probek = ?, utracone_probki = ?, wyslane_przez_urzadzenie = ?,
+             zakonczono_ms = MAX(COALESCE(zakonczono_ms, 0), rozpoczeto_ms + ?)
+         WHERE id_sesji = ?`,
+        [result.interrupted ? "aborted" : "finished", stored, missing, total, row?.lastMs ?? 0, sessionId],
+    );
+    return { stored, missing };
+}
+
 export async function listSessions(db: SQLiteDatabase, limit = 50): Promise<SessionListItem[]> {
     return db.getAllAsync<SessionListItem>(
         `SELECT s.*,
-            (SELECT COUNT(*) FROM Zdarzenia_sesji z WHERE z.id_sesji = s.id_sesji) AS liczba_zdarzen
+            (SELECT COUNT(*) FROM Zdarzenia_sesji z WHERE z.id_sesji = s.id_sesji) AS liczba_zdarzen,
+            (SELECT COUNT(*) FROM Detekcje_sesji d WHERE d.id_sesji = s.id_sesji) AS liczba_wykryc
          FROM Sesje_pomiarowe s
          ORDER BY s.rozpoczeto_ms DESC
          LIMIT ?`,
@@ -407,6 +528,8 @@ export async function deleteSession(db: SQLiteDatabase, sessionId: string): Prom
         await db.runAsync("DELETE FROM Probki_sesji WHERE id_sesji = ?", [sessionId]);
         await db.runAsync("DELETE FROM Kalibracje_sesji WHERE id_sesji = ?", [sessionId]);
         await db.runAsync("DELETE FROM Zdarzenia_sesji WHERE id_sesji = ?", [sessionId]);
+        await db.runAsync("DELETE FROM Detekcje_sesji WHERE id_sesji = ?", [sessionId]);
+        await db.runAsync("DELETE FROM Predykcje_sesji WHERE id_sesji = ?", [sessionId]);
         await db.runAsync("DELETE FROM Sesje_pomiarowe WHERE id_sesji = ?", [sessionId]);
     });
 }

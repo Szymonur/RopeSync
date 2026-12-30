@@ -11,9 +11,19 @@ import {
     BLE_CHARACTERISTIC_UUID,
 } from "../../constants/bluetooth";
 import { encodeToBase64, base64ToArrayBuffer } from "../utils/base64";
-import { Calibration, DeviceMessage, REQUIRED_MTU, STATUS, parseNotification } from "../ble/protocol";
+import {
+    Calibration,
+    Detection,
+    DeviceMessage,
+    DeviceSession,
+    REQUIRED_MTU,
+    STATUS,
+    parseNotification,
+} from "../ble/protocol";
 import { deriveSample } from "../recording/derive";
-import { RecorderStats, getSessionRecorder } from "../recording/SessionRecorder";
+import { DownloadPlan, RecorderStats, getSessionRecorder } from "../recording/SessionRecorder";
+import { getSessionByDeviceUid, getSessionDetections } from "../recording/recordingStore";
+import { detectionName } from "../../constants/detections";
 import { useAuth } from "../../contexts/AuthContext";
 import { RECORDING_SESSIONS_QUERY_KEY } from "./useRecordingSessions";
 
@@ -72,7 +82,29 @@ const getBleManager = (): BleManager => {
 // Jak często dane "na żywo" trafiają do stanu Reacta (czujnik nadaje znacznie częściej)
 const UI_REFRESH_INTERVAL_MS = 100;
 const ACK_TIMEOUT_MS = 3000;
+// Koniec sesji przychodzi po wszystkich próbkach, które czekają u wspinacza na zasięg
+const STOP_TIMEOUT_MS = 10000;
+// Tyle ciszy w trakcie pobierania oznacza, że trzeba je przerwać
+const DOWNLOAD_STALL_MS = 8000;
+const MAX_LIVE_DETECTIONS = 20;
 const KEEP_AWAKE_TAG = "ropesync-recording";
+
+type SessionMessage = Extract<DeviceMessage, { type: "session" }>;
+
+interface ActiveDownload {
+    plan: DownloadPlan;
+    // Pobranie uruchomione samoczynnie (po zakończeniu sesji, po ponownym połączeniu)
+    auto: boolean;
+    started: boolean;
+    totalSamples: number;
+    interrupted: boolean;
+    lastDataMs: number;
+}
+
+const formatDuration = (ms: number) => {
+    const seconds = Math.max(0, Math.round(ms / 1000));
+    return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+};
 
 type MessageWaiter = {
     predicate: (message: DeviceMessage) => boolean;
@@ -101,6 +133,19 @@ export const useBLE = () => {
     const [syncProgress, setSyncProgress] = useState(0);
     const syncTotalRef = useRef(0);
     const syncReceivedRef = useRef(0);
+
+    // --- Urządzenie asekurującego ---
+    const [climberLinked, setClimberLinked] = useState<boolean | null>(null); // null = starszy firmware
+    const [detections, setDetections] = useState<Detection[]>([]);
+    const [deviceSessions, setDeviceSessions] = useState<DeviceSession[] | null>(null);
+    const [downloadingUid, setDownloadingUid] = useState<string | null>(null);
+    const deviceSessionRef = useRef<SessionMessage | null>(null);
+    const incomingSessionsRef = useRef<DeviceSession[]>([]);
+    const downloadRef = useRef<ActiveDownload | null>(null);
+    // Trwające zamykanie pobierania - nowa sesja musi na nie poczekać
+    const closingRef = useRef<Promise<unknown>>(Promise.resolve());
+    // Sesje już raz uzupełniane w tym połączeniu - bez zapętlenia, gdy danych brakuje także w urządzeniu
+    const autoDownloadedRef = useRef<Set<string>>(new Set());
 
     // --- Nagrywanie ---
     const [recorderStats, setRecorderStats] = useState<RecorderStats>(recorder.getStats());
@@ -191,6 +236,176 @@ export const useBLE = () => {
         }
     };
 
+    // --- Sesje urządzenia asekurującego ---
+
+    // Sesję zaczyna przycisk albo aplikacja - w obu przypadkach urządzenie przysyła SESSION
+    const beginDeviceSession = async (message: SessionMessage) => {
+        if (recorder.isRecording) {
+            if (recorder.activeDeviceUid === message.uid && recorder.activeMode === "live") return;
+            // Np. przycisk wciśnięty w trakcie pobierania starszej sesji
+            if (recorder.activeMode === "sync") {
+                await abortDownload();
+                await closingRef.current;
+            } else await recorder.stop({ aborted: true });
+        }
+        setDetections([]);
+        const options = {
+            mode: "live" as const,
+            userId: userIdRef.current,
+            firmware: message.firmware,
+            sampleRateHz: message.sampleRateHz,
+            mtu: mtuRef.current,
+            sessionTag: message.sessionTag,
+            deviceUid: message.uid,
+        };
+        try {
+            if (message.isNew) {
+                // start() zakłada sesję synchronicznie - pierwsza próbka przychodzi zaraz po SESSION
+                await recorder.start(options);
+            } else {
+                const sessionId = await recorder.resume({ ...options, startedAtMs: message.startUnixMs });
+                const saved = await getSessionDetections(db, sessionId);
+                setDetections(
+                    saved
+                        .map((d) => ({
+                            nr: d.nr,
+                            label: d.etykieta,
+                            tStartMs: d.t_start_ms,
+                            tEndMs: d.t_end_ms,
+                            confidence: d.pewnosc,
+                            sound: d.dzwiek === 1,
+                        }))
+                        .reverse()
+                        .slice(0, MAX_LIVE_DETECTIONS),
+                );
+                // CAL mógł przyjść, zanim baza odpowiedziała
+                const cal = calibrationRef.current;
+                if (cal && recorder.acceptsSessionTag(cal.sessionTag)) recorder.setCalibration(cal, Date.now());
+            }
+            refreshSessions();
+        } catch (error) {
+            console.error("Nie udało się założyć sesji:", error);
+            Alert.alert("Błąd", "Nie udało się rozpocząć zapisu sesji w telefonie. Urządzenie zapisuje ją u siebie.");
+        }
+    };
+
+    const finishLiveSession = async (message: Extract<DeviceMessage, { type: "ackStop" }>) => {
+        if (recorder.activeMode !== "live") return;
+        const uid = recorder.activeDeviceUid;
+        deviceSessionRef.current = null;
+        try {
+            await recorder.stop({ deviceSentSamples: message.sentSamples, deviceOverruns: message.overruns });
+        } catch (error) {
+            console.error("Błąd zatrzymywania nagrania:", error);
+            Alert.alert("Błąd", "Nie udało się poprawnie zakończyć sesji.");
+        }
+        refreshSessions();
+        // Uzupełnia próbki zgubione w BLE oraz komplet zdarzeń i wyników modelu
+        if (uid) await downloadDeviceSession(uid, true);
+    };
+
+    const downloadDeviceSession = async (uid: string, auto = false) => {
+        if (!connectedDeviceRef.current || recorder.isRecording || downloadRef.current) return;
+        if (auto) autoDownloadedRef.current.add(uid);
+        const download: ActiveDownload = {
+            plan: { uid, localId: null, fromSeq: 0, clockOffsetMs: null, storedBefore: 0 },
+            auto,
+            started: false,
+            totalSamples: 0,
+            interrupted: false,
+            lastDataMs: Date.now(),
+        };
+        downloadRef.current = download;
+        setDownloadingUid(uid);
+        setSyncProgress(0);
+        try {
+            download.plan = await recorder.planDownload(uid);
+            download.lastDataMs = Date.now();
+            if (!(await sendData(`GET:${uid}:${download.plan.fromSeq}`, { silent: auto }))) await abortDownload();
+        } catch (error) {
+            console.error("Błąd pobierania sesji:", error);
+            await abortDownload();
+        }
+    };
+
+    // Przerwane pobieranie: zostaje to, co doszło; następnym razem zaczniemy od pierwszego braku
+    const abortDownload = async () => {
+        const download = downloadRef.current;
+        downloadRef.current = null;
+        setDownloadingUid(null);
+        setIsSyncing(false);
+        if (download?.started) {
+            closingRef.current = recorder
+                .finishDownload({ totalSamples: download.totalSamples, interrupted: true })
+                .catch((error) => console.error("Błąd zamykania pobierania:", error));
+            await closingRef.current;
+            refreshSessions();
+        }
+    };
+
+    const finishDownload = async (uid: string) => {
+        const download = downloadRef.current;
+        if (!download || download.plan.uid !== uid) return;
+        downloadRef.current = null;
+        setDownloadingUid(null);
+        setIsSyncing(false);
+        setSyncProgress(100);
+        try {
+            const closing = recorder.finishDownload({
+                totalSamples: download.totalSamples,
+                interrupted: download.interrupted,
+            });
+            closingRef.current = closing.catch(() => undefined);
+            const result = await closing;
+            refreshSessions();
+            if (!result) return;
+            // Ramki mogły zginąć także teraz: ponawiamy, dopóki przybywa próbek
+            if (result.missing > 0 && result.stored > download.plan.storedBefore) {
+                await downloadDeviceSession(uid, download.auto);
+                return;
+            }
+            await sendData(`DONE:${uid}`, { silent: true });
+
+            const found = await getSessionDetections(db, result.sessionId);
+            const counts = new Map<string, number>();
+            for (const d of found) counts.set(d.etykieta, (counts.get(d.etykieta) ?? 0) + 1);
+            const summary = [...counts].map(([label, n]) => `${detectionName(label)}: ${n}`).join("\n");
+            Alert.alert(
+                "Sesja zapisana w telefonie",
+                `Czas: ${formatDuration((result.stored + result.missing) * 50)}\n` +
+                    `Próbki: ${result.stored} z ${result.stored + result.missing}\n\n` +
+                    (summary || "Model nie wykrył żadnych zdarzeń."),
+            );
+        } catch (error) {
+            console.error("Błąd zapisu pobranej sesji:", error);
+            Alert.alert("Błąd", "Nie udało się zapisać pobranej sesji. Dane zostają w urządzeniu.");
+        }
+        await sendData("LIST", { silent: true });
+    };
+
+    // Po połączeniu: dokończ sesje, które telefon zaczął zapisywać, a stracił łączność
+    const completeInterruptedSessions = async (sessions: DeviceSession[]) => {
+        for (const session of sessions) {
+            if (session.downloaded || autoDownloadedRef.current.has(session.uid)) continue;
+            if (recorder.isRecording || downloadRef.current) return;
+            if (!(await getSessionByDeviceUid(db, session.uid))) continue;
+            await downloadDeviceSession(session.uid, true);
+            return; // po zakończeniu przyjdzie nowa lista
+        }
+    };
+
+    useEffect(() => {
+        if (!downloadingUid) return;
+        const timer = setInterval(() => {
+            const download = downloadRef.current;
+            if (!download || Date.now() - download.lastDataMs < DOWNLOAD_STALL_MS) return;
+            abortDownload();
+            Alert.alert("Pobieranie przerwane", "Urządzenie przestało odpowiadać. Spróbuj ponownie.");
+        }, 1000);
+        return () => clearInterval(timer);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [downloadingUid]);
+
     // --- Obsługa ramek z ESP ---
 
     const handleMessage = (message: DeviceMessage) => {
@@ -199,7 +414,8 @@ export const useBLE = () => {
                 setDeviceRateHz(message.sampleRateHz);
                 firmwareRef.current = message.firmware;
                 setFirmware(message.firmware);
-                // Sesję zakładamy TU, synchronicznie: pierwsza ramka nowej sesji przychodzi zaraz po ACK
+                if (deviceSessionRef.current?.sessionTag === message.sessionTag) break; // założona przy SESSION
+                // Starszy firmware (bez SESSION). Sesję zakładamy TU, synchronicznie: pierwsza ramka nowej sesji przychodzi zaraz po ACK
                 if (pendingLiveStartRef.current && !recorder.isRecording) {
                     pendingLiveStartRef.current = false;
                     recorder
@@ -218,6 +434,61 @@ export const useBLE = () => {
                         });
                 }
                 break;
+            case "session":
+                deviceSessionRef.current = message;
+                pendingLiveStartRef.current = false;
+                void beginDeviceSession(message);
+                break;
+            case "ackStop":
+                void finishLiveSession(message);
+                break;
+            case "link":
+                setClimberLinked(message.connected);
+                break;
+            case "detection": {
+                const { detection } = message;
+                if (recorder.isRecording && recorder.acceptsSessionTag(message.sessionTag)) {
+                    recorder.addDetection(detection);
+                }
+                if (downloadRef.current) downloadRef.current.lastDataMs = Date.now();
+                else {
+                    setDetections((previous) =>
+                        [detection, ...previous.filter((d) => d.nr !== detection.nr)]
+                            .sort((a, b) => b.nr - a.nr)
+                            .slice(0, MAX_LIVE_DETECTIONS),
+                    );
+                }
+                break;
+            }
+            case "deviceSession":
+                incomingSessionsRef.current.push(message.session);
+                break;
+            case "deviceSessionsEnd": {
+                const sessions = incomingSessionsRef.current.reverse(); // najnowsze na górze
+                incomingSessionsRef.current = [];
+                setDeviceSessions(sessions);
+                void completeInterruptedSessions(sessions);
+                break;
+            }
+            case "error":
+                if (message.code === "NOT_FOUND" || message.code === "BUSY") {
+                    const manual = downloadRef.current?.auto === false;
+                    void abortDownload();
+                    if (manual) {
+                        Alert.alert(
+                            "Nie pobrano sesji",
+                            message.code === "BUSY"
+                                ? "Trwa wspinanie. Pobierz sesję po jego zakończeniu."
+                                : "Tej sesji nie ma już w pamięci urządzenia.",
+                        );
+                    }
+                } else if (message.code === "NO_CLIMBER") {
+                    Alert.alert(
+                        "Brak łączności ze wspinaczem",
+                        "Urządzenie asekurującego nie widzi urządzenia wspinacza. Sprawdź, czy jest włączone i w zasięgu.",
+                    );
+                }
+                break;
             case "ackRate":
                 setDeviceRateHz(message.sampleRateHz);
                 break;
@@ -234,6 +505,32 @@ export const useBLE = () => {
                 }
                 break;
             case "meta":
+                if (message.uid) {
+                    const download = downloadRef.current;
+                    if (!download || download.plan.uid !== message.uid || recorder.isRecording) break;
+                    download.started = true;
+                    download.totalSamples = message.totalRecords;
+                    download.interrupted = message.interrupted;
+                    download.lastDataMs = Date.now();
+                    syncTotalRef.current = message.totalRecords;
+                    syncReceivedRef.current = download.plan.fromSeq;
+                    setIsSyncing(true);
+                    recorder
+                        .startDownload(download.plan, {
+                            userId: userIdRef.current,
+                            firmware: message.firmware,
+                            sampleRateHz: message.sampleRateHz,
+                            mtu: mtuRef.current,
+                            sessionTag: message.sessionTag ?? 0,
+                            expectedTotal: message.totalRecords,
+                            startedAtMs: message.startUnixMs,
+                        })
+                        .catch((error) => {
+                            console.error("Nie udało się założyć pobieranej sesji:", error);
+                            void abortDownload();
+                        });
+                    break;
+                }
                 syncTotalRef.current = message.totalRecords;
                 syncReceivedRef.current = 0;
                 setIsSyncing(true);
@@ -255,6 +552,10 @@ export const useBLE = () => {
                 }
                 break;
             case "end": {
+                if (message.uid) {
+                    void finishDownload(message.uid);
+                    break;
+                }
                 const total = syncTotalRef.current;
                 const received = syncReceivedRef.current;
                 setIsSyncing(false);
@@ -292,11 +593,20 @@ export const useBLE = () => {
             return;
         }
 
+        if (parsed.kind === "predictions") {
+            if (downloadRef.current) downloadRef.current.lastDataMs = Date.now();
+            if (recorder.isRecording && recorder.acceptsSessionTag(parsed.sessionTag)) {
+                recorder.addPredictions(parsed.predictions);
+            }
+            return;
+        }
+
         const { samples } = parsed;
         if (samples.length === 0) return;
 
         if (parsed.packetType === "sync") {
             syncReceivedRef.current += samples.length;
+            if (downloadRef.current) downloadRef.current.lastDataMs = Date.now();
             if (recorder.activeMode === "sync") {
                 recorder.addSamples(samples, rxMs);
             }
@@ -356,10 +666,20 @@ export const useBLE = () => {
         setDeviceRateHz(null);
         setFirmware(null);
         calibrationRef.current = null;
+        deviceSessionRef.current = null;
+        incomingSessionsRef.current = [];
+        autoDownloadedRef.current = new Set();
+        setClimberLinked(null);
+        setDeviceSessions(null);
+        setDetections([]);
     };
 
     // Przerwane połączenie: zamykamy otwartą sesję jako przerwaną (zapisane dane zostają)
     const abortActiveSession = () => {
+        if (downloadRef.current) {
+            void abortDownload();
+            return;
+        }
         if (!recorder.isRecording) return;
         recorder
             .stop({ aborted: true })
@@ -429,20 +749,26 @@ export const useBLE = () => {
 
             disconnectSubscriptionRef.current?.remove();
             disconnectSubscriptionRef.current = manager.onDeviceDisconnected(discovered.id, () => {
-                const wasRecording = recorder.isRecording;
+                const wasRecording = recorder.activeMode === "live";
+                const onDevice = recorder.activeDeviceUid !== null;
                 abortActiveSession();
                 cleanupConnection();
                 if (wasRecording) {
                     Alert.alert(
                         "Połączenie przerwane",
-                        "Sesja została zamknięta jako przerwana. Zapisane próbki są dostępne na liście sesji.",
+                        onDevice
+                            ? "Urządzenie dalej analizuje i zapisuje wspinanie. Połącz się ponownie, a aplikacja uzupełni brakujące dane."
+                            : "Sesja została zamknięta jako przerwana. Zapisane próbki są dostępne na liście sesji.",
                     );
                 }
             });
 
             startStreamingData(discovered);
             // Wersja firmware, częstotliwość i odniesienie do podglądu (starszy firmware nie odpowie)
-            sendData("INFO", { silent: true });
+            // Najpierw data: urządzenie nie ma własnego zegara
+            await sendData(`TIME:${Date.now()}`, { silent: true });
+            await sendData("INFO", { silent: true });
+            await sendData("LIST", { silent: true });
 
             if (mtuRef.current !== null && mtuRef.current < REQUIRED_MTU) {
                 Alert.alert(
@@ -516,21 +842,24 @@ export const useBLE = () => {
     // --- Nagrywanie sesji na żywo ---
 
     const startRecording = async () => {
-        if (!connectedDeviceRef.current || recorder.isRecording || isSyncing) return;
+        if (!connectedDeviceRef.current || recorder.isRecording || isSyncing || downloadRef.current) return;
         setIsRecordingBusy(true);
         try {
             pendingLiveStartRef.current = true;
-            const ackPromise = waitForMessage((m) => m.type === "ackStart");
+            const ackPromise = waitForMessage(
+                (m) => m.type === "ackStart" || (m.type === "error" && m.code === "NO_CLIMBER"),
+            );
             if (!(await sendData("START"))) {
                 pendingLiveStartRef.current = false;
                 return;
             }
             const ack = await ackPromise;
+            if (ack?.type === "error") pendingLiveStartRef.current = false; // komunikat pokazał handleMessage
             if (!ack) {
                 pendingLiveStartRef.current = false;
                 Alert.alert(
                     "Brak odpowiedzi",
-                    "ESP nie potwierdziło rozpoczęcia sesji. Sprawdź, czy wgrany jest firmware z protokołem v2 (IOT-climber).",
+                    "ESP nie potwierdziło rozpoczęcia sesji. Sprawdź, czy wgrany jest aktualny firmware.",
                 );
             }
         } finally {
@@ -542,18 +871,15 @@ export const useBLE = () => {
         if (recorder.activeMode !== "live") return;
         setIsRecordingBusy(true);
         try {
-            const ackPromise = waitForMessage((m) => m.type === "ackStop");
-            const sent = await sendData("STOP");
-            const ack = sent ? await ackPromise : null;
-            await recorder.stop(
-                ack && ack.type === "ackStop"
-                    ? { deviceSentSamples: ack.sentSamples, deviceOverruns: ack.overruns }
-                    : {},
-            );
-            refreshSessions();
-        } catch (error) {
-            console.error("Błąd zatrzymywania nagrania:", error);
-            Alert.alert("Błąd", "Nie udało się poprawnie zakończyć sesji.");
+            // Sesję zamyka finishLiveSession po ACK:STOP - tak samo jak po wciśnięciu przycisku
+            const ackPromise = waitForMessage((m) => m.type === "ackStop", STOP_TIMEOUT_MS);
+            if (!(await sendData("STOP"))) return;
+            if (!(await ackPromise)) {
+                Alert.alert(
+                    "Brak potwierdzenia",
+                    "Urządzenie jeszcze nie zakończyło sesji. Jeśli wspinacz wróci w zasięg, zakończy się sama; możesz też spróbować ponownie.",
+                );
+            }
         } finally {
             setIsRecordingBusy(false);
         }
@@ -586,7 +912,9 @@ export const useBLE = () => {
         const device = connectedDeviceRef.current;
         if (!device) return;
 
-        if (recorder.activeMode === "live") {
+        // Rozłączenie nie kończy sesji trwającej w urządzeniu asekurującego - uzupełni ją następne
+        // połączenie. Starszy firmware bez telefonu nic nie zapisuje, więc tam ją kończymy.
+        if (recorder.activeMode === "live" && recorder.activeDeviceUid === null) {
             await stopRecording();
         }
 
@@ -632,6 +960,12 @@ export const useBLE = () => {
         mtu,
         invalidPackets,
         connectedDevice,
+        // Urządzenie asekurującego
+        climberLinked,
+        detections,
+        deviceSessions,
+        downloadingUid,
+        downloadDeviceSession,
         triggerSync,
         isSyncing,
         syncProgress,

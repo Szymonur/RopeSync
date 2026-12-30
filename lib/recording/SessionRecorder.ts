@@ -1,6 +1,12 @@
 import type { SQLiteDatabase } from "expo-sqlite";
 import { randomUUID } from "expo-crypto";
-import { PROTOCOL_VERSION, type Calibration, type DeviceSample } from "../ble/protocol";
+import {
+    PROTOCOL_VERSION,
+    type Calibration,
+    type Detection,
+    type DeviceSample,
+    type ModelPrediction,
+} from "../ble/protocol";
 import { deriveSample } from "./derive";
 import {
     BufferedSample,
@@ -10,12 +16,19 @@ import {
     closeEvent,
     closeOpenIntervals,
     createSession,
+    finishDownloadedSession,
     finishSession,
+    getFirstMissingSeq,
+    getSampleStats,
+    getSessionByDeviceUid,
     insertCalibration,
     insertEvent,
+    insertPredictions,
     insertSamples,
     markInterruptedSessions,
+    reopenSession,
     updateSessionCounters,
+    upsertDetection,
 } from "./recordingStore";
 
 // Zapis sesji pomiarowej: próbki z BLE trafiają do bufora w pamięci, a co FLUSH_INTERVAL_MS
@@ -54,10 +67,28 @@ export interface StartOptions {
     mtu: number | null;
     sessionTag: number | null;
     expectedTotal?: number | null;
+    // Numer sesji w pamięci urządzenia; bez niego braków nie da się uzupełnić
+    deviceUid?: string | null;
+    // Znany początek (sesja z pamięci urządzenia albo dołączenie w trakcie)
+    startedAtMs?: number | null;
+}
+
+// Wynik sprawdzenia przed pobraniem sesji z urządzenia
+export interface DownloadPlan {
+    uid: string;
+    // Sesja już zapisana w telefonie (uzupełniamy braki) albo null (nowa)
+    localId: string | null;
+    fromSeq: number;
+    // Dopasowanie zegarów: czas telefonu = clockOffsetMs + t_ms
+    clockOffsetMs: number | null;
+    storedBefore: number;
 }
 
 interface ActiveSession {
     id: string;
+    deviceUid: string | null;
+    // Ustawione tylko przy pobieraniu z pamięci urządzenia
+    clockOffsetMs: number | null;
     mode: SessionMode;
     startedAtMs: number;
     sampleRateHz: number | null;
@@ -99,6 +130,7 @@ export class SessionRecorder {
     private readonly db: SQLiteDatabase;
     private active: ActiveSession | null = null;
     private buffer: BufferedSample[] = [];
+    private predictionBuffer: ModelPrediction[] = [];
     private flushTimer: ReturnType<typeof setInterval> | null = null;
     private writeChain: Promise<void> = Promise.resolve();
     private listeners = new Set<Listener>();
@@ -124,6 +156,10 @@ export class SessionRecorder {
         return this.active?.mode ?? null;
     }
 
+    get activeDeviceUid(): string | null {
+        return this.active?.deviceUid ?? null;
+    }
+
     // Czy ramka o danym znaczniku sesji z ESP należy do bieżącego nagrania
     acceptsSessionTag(tag: number): boolean {
         return this.active !== null && (this.active.sessionTag === null || this.active.sessionTag === tag);
@@ -147,8 +183,10 @@ export class SessionRecorder {
         }
         const session: ActiveSession = {
             id: randomUUID(),
+            deviceUid: options.deviceUid ?? null,
+            clockOffsetMs: null,
             mode: options.mode,
-            startedAtMs: Date.now(),
+            startedAtMs: options.startedAtMs ?? Date.now(),
             sampleRateHz: options.sampleRateHz,
             sessionTag: options.sessionTag,
             expectedTotal: options.expectedTotal ?? null,
@@ -165,6 +203,7 @@ export class SessionRecorder {
         // Sesja jest aktywna od razu - próbki przychodzące w trakcie INSERT-u sesji trafią do bufora
         this.active = session;
         this.buffer = [];
+        this.predictionBuffer = [];
         this.calibration = null;
         try {
             await this.enqueue(() =>
@@ -178,6 +217,7 @@ export class SessionRecorder {
                     sampleRateHz: options.sampleRateHz,
                     mtu: options.mtu,
                     protocolVersion: PROTOCOL_VERSION,
+                    deviceUid: session.deviceUid,
                 }),
             );
         } catch (error) {
@@ -187,11 +227,124 @@ export class SessionRecorder {
             throw error;
         }
 
-        this.flushTimer = setInterval(() => {
-            void this.flush();
-        }, FLUSH_INTERVAL_MS);
+        this.startFlushTimer();
         this.emit();
         return session.id;
+    }
+
+    // Dołączenie do sesji, która trwa w urządzeniu (po zerwaniu BLE albo starcie przyciskiem bez
+    // telefonu). Próbki sprzed dołączenia uzupełnia pobranie z pamięci po zakończeniu sesji.
+    async resume(options: StartOptions & { deviceUid: string }): Promise<string> {
+        if (this.active) throw new Error("Nagrywanie już trwa.");
+        await this.writeChain;
+        const existing = await getSessionByDeviceUid(this.db, options.deviceUid);
+        if (this.active) throw new Error("Nagrywanie już trwa.");
+        if (!existing) return this.start(options);
+
+        const stats = await getSampleStats(this.db, existing.id_sesji);
+        if (this.active) throw new Error("Nagrywanie już trwa.");
+        const expectedSeq = (stats.lastSeq ?? -1) + 1;
+        this.buffer = [];
+        this.predictionBuffer = [];
+        this.calibration = null;
+        this.active = {
+            id: existing.id_sesji,
+            deviceUid: options.deviceUid,
+            clockOffsetMs: null,
+            mode: "live",
+            startedAtMs: existing.rozpoczeto_ms,
+            sampleRateHz: options.sampleRateHz,
+            sessionTag: options.sessionTag,
+            expectedTotal: null,
+            expectedSeq,
+            received: stats.count,
+            stored: stats.count,
+            dropped: expectedSeq - stats.count,
+            duplicates: existing.zduplikowane_probki,
+            invalidPackets: existing.bledne_ramki,
+            lostOnWrite: 0,
+            lastWriteError: null,
+        };
+        void this.enqueue(() => reopenSession(this.db, existing.id_sesji));
+        this.startFlushTimer();
+        this.emit();
+        return existing.id_sesji;
+    }
+
+    // --- Pobieranie sesji z pamięci urządzenia ---
+
+    // Wołane przed komendą GET: od której próbki potrzebujemy danych
+    async planDownload(uid: string): Promise<DownloadPlan> {
+        await this.writeChain;
+        const existing = await getSessionByDeviceUid(this.db, uid);
+        if (!existing) return { uid, localId: null, fromSeq: 0, clockOffsetMs: null, storedBefore: 0 };
+        const stats = await getSampleStats(this.db, existing.id_sesji);
+        return {
+            uid,
+            localId: existing.id_sesji,
+            fromSeq: await getFirstMissingSeq(this.db, existing.id_sesji),
+            clockOffsetMs: stats.minRxDelayMs ?? existing.rozpoczeto_ms,
+            storedBefore: stats.count,
+        };
+    }
+
+    // Wołane po META. Sesja jest aktywna od razu, bo zaraz po META przychodzą dane.
+    startDownload(
+        plan: DownloadPlan,
+        options: Omit<StartOptions, "mode" | "deviceUid"> & { sessionTag: number },
+    ): Promise<string> {
+        if (!plan.localId) {
+            const startedAtMs = options.startedAtMs ?? Date.now();
+            const created = this.start({ ...options, mode: "sync", deviceUid: plan.uid, startedAtMs });
+            // start() ustawia sesję synchronicznie
+            if (this.active) (this.active as ActiveSession).clockOffsetMs = startedAtMs;
+            return created;
+        }
+        if (this.active) return Promise.reject(new Error("Nagrywanie już trwa."));
+        this.buffer = [];
+        this.predictionBuffer = [];
+        this.calibration = null;
+        this.active = {
+            id: plan.localId,
+            deviceUid: plan.uid,
+            clockOffsetMs: plan.clockOffsetMs,
+            mode: "sync",
+            startedAtMs: Date.now(),
+            sampleRateHz: options.sampleRateHz,
+            sessionTag: options.sessionTag,
+            expectedTotal: options.expectedTotal ?? null,
+            expectedSeq: plan.fromSeq,
+            received: 0,
+            stored: 0,
+            dropped: 0,
+            duplicates: 0,
+            invalidPackets: 0,
+            lostOnWrite: 0,
+            lastWriteError: null,
+        };
+        this.startFlushTimer();
+        this.emit();
+        return Promise.resolve(plan.localId);
+    }
+
+    // Koniec albo przerwanie pobierania. Zwraca stan sesji w bazie.
+    async finishDownload(result: {
+        totalSamples: number;
+        interrupted: boolean;
+    }): Promise<{ sessionId: string; stored: number; missing: number } | null> {
+        const session = this.active;
+        if (!session || session.mode !== "sync") return null;
+        this.stopFlushTimer();
+        let counts = { stored: 0, missing: 0 };
+        try {
+            await this.enqueue(async () => {
+                await this.writeBuffer();
+                counts = await finishDownloadedSession(this.db, session.id, result);
+            });
+        } finally {
+            this.clearActive();
+        }
+        return { sessionId: session.id, ...counts };
     }
 
     // Wywoływane z callbacku BLE - tylko operacje w pamięci, bez czekania na bazę
@@ -210,7 +363,12 @@ export class SessionRecorder {
                 // Starszy numer: duplikat (INSERT OR IGNORE go pominie) albo przestawiona ramka
                 session.duplicates++;
             }
-            this.buffer.push({ sample, rxMs, derived: deriveSample(sample, this.calibration) });
+            this.buffer.push({
+                sample,
+                // Dane z pamięci: czas telefonu odtworzony z osi urządzenia, nie chwila pobrania
+                rxMs: session.clockOffsetMs === null ? rxMs : session.clockOffsetMs + sample.tDeviceMs,
+                derived: deriveSample(sample, this.calibration),
+            });
         }
 
         if (this.buffer.length > MAX_BUFFERED_SAMPLES) {
@@ -229,6 +387,17 @@ export class SessionRecorder {
         void this.enqueue(() => insertCalibration(this.db, session.id, cal, rxMs));
     }
 
+    // Zdarzenie wykryte przez model w urządzeniu (początek, potem to samo z końcem)
+    addDetection(detection: Detection): void {
+        const session = this.active;
+        if (!session) return;
+        void this.enqueue(() => upsertDetection(this.db, session.id, detection)).catch(() => undefined);
+    }
+
+    addPredictions(predictions: ModelPrediction[]): void {
+        if (this.active) this.predictionBuffer.push(...predictions);
+    }
+
     reportInvalidPacket(): void {
         if (this.active) this.active.invalidPackets++;
     }
@@ -243,10 +412,7 @@ export class SessionRecorder {
         const session = this.active;
         if (!session) return null;
 
-        if (this.flushTimer) {
-            clearInterval(this.flushTimer);
-            this.flushTimer = null;
-        }
+        this.stopFlushTimer();
 
         // Ogon sesji: próbki wysłane przez ESP po ostatniej odebranej
         const deviceSent = result.deviceSentSamples ?? null;
@@ -267,10 +433,7 @@ export class SessionRecorder {
             });
         });
 
-        this.active = null;
-        this.buffer = [];
-        this.calibration = null;
-        this.emit(EMPTY_STATS);
+        this.clearActive();
         return session.id;
     }
 
@@ -321,8 +484,38 @@ export class SessionRecorder {
 
     // --- wewnętrzne ---
 
+    private startFlushTimer(): void {
+        this.stopFlushTimer();
+        this.flushTimer = setInterval(() => {
+            void this.flush();
+        }, FLUSH_INTERVAL_MS);
+    }
+
+    private stopFlushTimer(): void {
+        if (this.flushTimer) clearInterval(this.flushTimer);
+        this.flushTimer = null;
+    }
+
+    private clearActive(): void {
+        this.active = null;
+        this.buffer = [];
+        this.predictionBuffer = [];
+        this.calibration = null;
+        this.emit(EMPTY_STATS);
+    }
+
     private async writeBuffer(): Promise<void> {
         const session = this.active;
+        if (session && this.predictionBuffer.length > 0) {
+            const predictions = this.predictionBuffer;
+            this.predictionBuffer = [];
+            try {
+                await insertPredictions(this.db, session.id, predictions);
+            } catch (error) {
+                this.predictionBuffer = predictions.concat(this.predictionBuffer);
+                console.error("Błąd zapisu wyników modelu:", error);
+            }
+        }
         if (!session || this.buffer.length === 0) {
             this.emit();
             return;
@@ -332,7 +525,10 @@ export class SessionRecorder {
         try {
             session.stored += await insertSamples(this.db, session.id, batch);
             session.lastWriteError = null;
-            await updateSessionCounters(this.db, session.id, this.countersOf(session));
+            // Przy pobieraniu liczniki wylicza na końcu finishDownloadedSession
+            if (session.clockOffsetMs === null) {
+                await updateSessionCounters(this.db, session.id, this.countersOf(session));
+            }
         } catch (error) {
             // Oddaj próbki do bufora - kolejna próba przy następnym zapisie
             this.buffer = batch.concat(this.buffer);

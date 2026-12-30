@@ -162,6 +162,49 @@ const MIGRATIONS: {
             `);
         },
     },
+    {
+        // Urządzenie asekurującego: numer sesji w jego pamięci (do uzupełniania braków)
+        // oraz zdarzenia i wyniki modelu. Osobno od Zdarzenia_sesji, które są etykietami do uczenia.
+        version: 11,
+        isApplied: async (db) =>
+            (await columnExists(db, "Sesje_pomiarowe", "id_urzadzenia")) &&
+            (await tableExists(db, "Detekcje_sesji")) &&
+            (await tableExists(db, "Predykcje_sesji")),
+        up: async (db) => {
+            if (!(await columnExists(db, "Sesje_pomiarowe", "id_urzadzenia"))) {
+                await db.execAsync("ALTER TABLE Sesje_pomiarowe ADD COLUMN id_urzadzenia TEXT;");
+            }
+            await db.execAsync(`
+                CREATE UNIQUE INDEX IF NOT EXISTS idx_sesje_pomiarowe_urzadzenie
+                    ON Sesje_pomiarowe(id_urzadzenia) WHERE id_urzadzenia IS NOT NULL;
+
+                CREATE TABLE IF NOT EXISTS Detekcje_sesji (
+                    id_sesji TEXT NOT NULL,
+                    nr INTEGER NOT NULL,
+                    etykieta TEXT NOT NULL,
+                    t_start_ms INTEGER NOT NULL,
+                    t_end_ms INTEGER,
+                    pewnosc REAL NOT NULL,
+                    dzwiek INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY (id_sesji, nr),
+                    FOREIGN KEY (id_sesji) REFERENCES Sesje_pomiarowe(id_sesji) ON DELETE CASCADE
+                ) WITHOUT ROWID;
+
+                CREATE TABLE IF NOT EXISTS Predykcje_sesji (
+                    id_sesji TEXT NOT NULL,
+                    t_device_ms INTEGER NOT NULL,
+                    p_block REAL NOT NULL,
+                    p_climbing REAL NOT NULL,
+                    p_clip REAL NOT NULL,
+                    p_fall REAL NOT NULL,
+                    p_short_rope REAL NOT NULL,
+                    spoznione INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY (id_sesji, t_device_ms),
+                    FOREIGN KEY (id_sesji) REFERENCES Sesje_pomiarowe(id_sesji) ON DELETE CASCADE
+                ) WITHOUT ROWID;
+            `);
+        },
+    },
 ];
 
 async function runMigrations(db: SQLiteDatabase, fromVersion: number) {

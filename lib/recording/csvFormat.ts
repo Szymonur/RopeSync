@@ -1,10 +1,18 @@
 // Czyste funkcje formatujące eksport sesji (bez zależności od Expo - testowalne w Node)
 
-import type { CalibrationRow, MeasurementSession, SampleRow, SessionEvent } from "./recordingStore";
+import type {
+    CalibrationRow,
+    DetectionRow,
+    MeasurementSession,
+    PredictionRow,
+    SampleRow,
+    SessionEvent,
+} from "./recordingStore";
+import { compareDetections } from "./compare";
 import { STATUS } from "../ble/protocol";
 import { altitudeFromPressure, calibrationLookup } from "./derive";
 
-export const EXPORT_SCHEMA_VERSION = 2;
+export const EXPORT_SCHEMA_VERSION = 3;
 
 // Jedna oś czasu w obu plikach: t_ms = milisekundy od startu sesji (zegar ESP).
 // Pusta komórka = brak wartości (czujnik nie działał albo brak kalibracji).
@@ -119,6 +127,26 @@ export const eventsToCsv = (events: SessionEvent[], offsetMs: number): string =>
     return out;
 };
 
+// Zdarzenia wykryte przez model w urządzeniu. Osobny plik, żeby nie trafiły do etykiet
+// treningowych (events.csv). Czas jest już na osi próbek.
+export const detectionsToCsv = (rows: DetectionRow[]): string => {
+    let out = "label,t_start_ms,t_end_ms,confidence,sound\n";
+    for (const d of rows) {
+        out += `${csvField(d.etykieta)},${d.t_start_ms},${d.t_end_ms ?? ""},${formatNumber(d.pewnosc)},${d.dzwiek}\n`;
+    }
+    return out;
+};
+
+// Surowe wyniki modelu (4 na sekundę) - do dobierania progów
+export const predictionsToCsv = (rows: PredictionRow[]): string => {
+    let out = "t_ms,p_block,p_climbing,p_clip,p_fall,p_shortRope,late\n";
+    const p = (value: number) => value.toFixed(3);
+    for (const r of rows) {
+        out += `${r.t_device_ms},${p(r.p_block)},${p(r.p_climbing)},${p(r.p_clip)},${p(r.p_fall)},${p(r.p_short_rope)},${r.spoznione}\n`;
+    }
+    return out;
+};
+
 export interface ClockInfo {
     alignment: "min_receive_delay" | "session_start";
     offsetMs: number;
@@ -153,15 +181,18 @@ export const buildMeta = (input: {
     samples: { count: number; firstSeq: number | null; lastSeq: number | null };
     events: SessionEvent[];
     calibrations: CalibrationRow[];
+    detections: DetectionRow[];
+    predictionCount: number;
     appVersion: string | null;
     exportedAtMs: number;
 }) => {
-    const { session, clock, samples, events, calibrations } = input;
+    const { session, clock, samples, events, calibrations, detections } = input;
     const expectedFromSeq =
         samples.firstSeq !== null && samples.lastSeq !== null ? samples.lastSeq - samples.firstSeq + 1 : 0;
     return {
         schema_version: EXPORT_SCHEMA_VERSION,
         session_id: session.id_sesji,
+        device_session_id: session.id_urzadzenia,
         mode: session.tryb,
         source: session.zrodlo,
         status: session.status,
@@ -225,6 +256,18 @@ export const buildMeta = (input: {
             count: events.length,
             labels: Array.from(new Set(events.map((e) => e.etykieta))).sort(),
             unclosed_intervals: events.filter((e) => e.rodzaj === "interval" && e.t_end_ms === null).length,
+        },
+        // Model w urządzeniu asekurującego
+        detections: {
+            file: detections.length > 0 ? "detections.csv" : null,
+            count: detections.length,
+            predictions_file: input.predictionCount > 0 ? "predictions.csv" : null,
+            predictions: input.predictionCount,
+            description:
+                "Zdarzenia wykryte przez model (nie są etykietami do uczenia). t_ms w predictions.csv to koniec okna 1,5 s; " +
+                "late = 1: dane po przerwie w łączności, urządzenie nie włączało dźwięku.",
+            // Porównanie ze zdarzeniami oznaczonymi ręcznie, tolerancja 1,5 s
+            vs_manual: events.length > 0 ? compareDetections(events, detections, clock.offsetMs) : null,
         },
         units: {
             t_ms: "ms od startu sesji",

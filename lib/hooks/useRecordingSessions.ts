@@ -1,6 +1,15 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useSQLiteContext } from "expo-sqlite";
-import { deleteSession, listSessions } from "../recording/recordingStore";
+import {
+    deleteSession,
+    getSampleStats,
+    getSession,
+    getSessionDetections,
+    getSessionEvents,
+    listSessions,
+} from "../recording/recordingStore";
+import { compareDetections } from "../recording/compare";
+import { resolveClock } from "../recording/csvFormat";
 import { exportSession, saveExportToFolder, shareExport } from "../recording/exportSession";
 
 export const RECORDING_SESSIONS_QUERY_KEY = ["recording-sessions"] as const;
@@ -12,6 +21,27 @@ export const useRecordingSessions = () => {
         queryFn: () => listSessions(db),
         // Dane lokalne - bez sieci
         networkMode: "always",
+    });
+};
+
+// Skuteczność modelu w jednej sesji: zdarzenia ręczne kontra wykryte
+export const useSessionComparison = (sessionId: string, enabled: boolean) => {
+    const db = useSQLiteContext();
+    return useQuery({
+        queryKey: [...RECORDING_SESSIONS_QUERY_KEY, "comparison", sessionId],
+        enabled,
+        networkMode: "always",
+        queryFn: async () => {
+            const [session, events, detections, stats] = await Promise.all([
+                getSession(db, sessionId),
+                getSessionEvents(db, sessionId),
+                getSessionDetections(db, sessionId),
+                getSampleStats(db, sessionId),
+            ]);
+            if (!session) throw new Error("Nie znaleziono sesji.");
+            const { offsetMs } = resolveClock(session, stats.minRxDelayMs);
+            return { rows: compareDetections(events, detections, offsetMs), hasManual: events.length > 0 };
+        },
     });
 };
 

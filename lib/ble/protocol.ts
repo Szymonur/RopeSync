@@ -1,7 +1,9 @@
-// Protokół BLE RopeSync v2 - musi zgadzać się z firmware ESP32 (IOT-climber/include/Protocol.h).
+// Protokół BLE RopeSync v2 - musi zgadzać się z firmware asekurującego
+// (belayer_platformio/include/Protocol.h - tam pełny opis komunikatów).
+// Telefon łączy się tylko z urządzeniem asekurującego; dane wspinacza dochodzą do niego przez nRF24.
 //
 // Ramka binarna (pierwszy bajt < 0x20), little-endian:
-//   [0] typ (0x01 na żywo, 0x02 synchronizacja), [1] wersja (2), [2] liczba próbek, [3] znacznik sesji
+//   [0] typ (0x01 na żywo, 0x02 z pamięci urządzenia, 0x03 wyniki modelu), [1] wersja (2), [2] liczba próbek, [3] znacznik sesji
 //   [4..] próbki po 37 B, 20 Hz:
 //   uint32 seq, uint32 t_ms, uint8 status, int32 load_raw,
 //   int16 ax, ay, az [0.01 m/s^2], int16 gx, gy, gz [1/16 deg/s],
@@ -13,8 +15,14 @@
 export const PROTOCOL_VERSION = 2;
 export const PACKET_TYPE_LIVE = 0x01;
 export const PACKET_TYPE_SYNC = 0x02;
+export const PACKET_TYPE_PREDICTION = 0x03;
 export const PACKET_HEADER_SIZE = 4;
 export const SAMPLE_SIZE = 37;
+// Wynik modelu: uint32 t_ms, 5 x uint8 prawdopodobieństwo (0-255), uint8 flagi
+export const PREDICTION_SIZE = 10;
+export const PREDICTION_LATE = 1 << 0;
+// Kolejność klas modelu w ramce
+export const MODEL_LABELS = ["block", "climbing", "clip", "fall", "shortRope"] as const;
 export const MAX_SAMPLES_PER_PACKET = 6;
 // Firmware wysyła na żywo po 2 próbki, w trybie SYNC po 4 (ramka 152 B) - potrzebne MTU >= 155
 export const DEVICE_MAX_SAMPLES_PER_PACKET = 4;
@@ -73,7 +81,38 @@ export interface Calibration {
     temperatureC: number | null;
 }
 
+// Wynik modelu dla jednego okna 1,5 s (tDeviceMs = koniec okna)
+export interface ModelPrediction {
+    tDeviceMs: number;
+    // Prawdopodobieństwa 0-1 w kolejności MODEL_LABELS
+    scores: number[];
+    // Dane po przerwie w łączności ze wspinaczem - urządzenie nie włączało dźwięku
+    late: boolean;
+}
+
+// Zdarzenie wykryte przez model w urządzeniu; ten sam numer przychodzi drugi raz z końcem
+export interface Detection {
+    nr: number;
+    label: string;
+    tStartMs: number;
+    tEndMs: number | null;
+    confidence: number; // 0-1
+    sound: boolean;
+}
+
+// Sesja w pamięci urządzenia
+export interface DeviceSession {
+    uid: string;
+    startUnixMs: number | null;
+    durationMs: number;
+    samples: number;
+    events: number;
+    downloaded: boolean;
+    interrupted: boolean;
+}
+
 export type ParsedNotification =
+    | { kind: "predictions"; sessionTag: number; predictions: ModelPrediction[] }
     | {
           kind: "samples";
           packetType: "live" | "sync";
@@ -90,8 +129,32 @@ export type DeviceMessage =
     | { type: "ackTare" }
     | { type: "info"; protocolVersion: number; sampleRateHz: number; firmware: string }
     | { type: "cal"; calibration: Calibration }
-    | { type: "meta"; totalRecords: number }
-    | { type: "end" }
+    | {
+          type: "session";
+          uid: string;
+          sessionTag: number;
+          isNew: boolean;
+          startUnixMs: number | null;
+          sampleRateHz: number;
+          firmware: string;
+      }
+    | { type: "link"; connected: boolean; filledSamples: number }
+    | { type: "detection"; sessionTag: number; detection: Detection }
+    | { type: "deviceSession"; session: DeviceSession }
+    | { type: "deviceSessionsEnd" }
+    | { type: "error"; code: string }
+    | {
+          type: "meta";
+          totalRecords: number;
+          // null = starszy firmware (jedna sesja, bez numeru)
+          uid: string | null;
+          sessionTag: number | null;
+          startUnixMs: number | null;
+          sampleRateHz: number | null;
+          interrupted: boolean;
+          firmware: string | null;
+      }
+    | { type: "end"; uid: string | null }
     | { type: "unknown"; text: string };
 
 const toInt = (value: string | undefined): number => {
@@ -103,6 +166,12 @@ const toOptNumber = (value: string | undefined): number | null => {
     if (value === undefined || value.trim() === "") return null;
     const parsed = Number(value);
     return Number.isFinite(parsed) ? parsed : null;
+};
+
+// 0 = urządzenie nie znało daty
+const toUnixMs = (value: string | undefined): number | null => {
+    const parsed = toOptNumber(value);
+    return parsed !== null && parsed > 0 ? parsed : null;
 };
 
 export const parseDeviceMessage = (text: string): DeviceMessage => {
@@ -154,8 +223,64 @@ export const parseDeviceMessage = (text: string): DeviceMessage => {
             },
         };
     }
-    if (parts[0] === "META") return { type: "meta", totalRecords: toInt(parts[1]) };
-    if (parts[0] === "END") return { type: "end" };
+    if (parts[0] === "SESSION") {
+        return {
+            type: "session",
+            uid: parts[1] ?? "",
+            sessionTag: toInt(parts[2]),
+            isNew: parts[3] === "NEW",
+            startUnixMs: toUnixMs(parts[4]),
+            sampleRateHz: toInt(parts[5]),
+            firmware: parts.slice(6).join(":") || "unknown",
+        };
+    }
+    if (parts[0] === "LINK") {
+        return { type: "link", connected: parts[1] === "1", filledSamples: toInt(parts[2]) };
+    }
+    if (parts[0] === "EVT") {
+        return {
+            type: "detection",
+            sessionTag: toInt(parts[1]),
+            detection: {
+                nr: toInt(parts[2]),
+                label: parts[3] ?? "unknown",
+                tStartMs: toInt(parts[4]),
+                tEndMs: toOptNumber(parts[5]),
+                confidence: toInt(parts[6]) / 100,
+                sound: parts[7] === "1",
+            },
+        };
+    }
+    if (parts[0] === "SES") {
+        return {
+            type: "deviceSession",
+            session: {
+                uid: parts[1] ?? "",
+                startUnixMs: toUnixMs(parts[2]),
+                durationMs: toInt(parts[3]),
+                samples: toInt(parts[4]),
+                events: toInt(parts[5]),
+                downloaded: parts[6] === "1",
+                interrupted: parts[7] === "1",
+            },
+        };
+    }
+    if (parts[0] === "SES_END") return { type: "deviceSessionsEnd" };
+    if (parts[0] === "ERR") return { type: "error", code: parts[1] ?? "" };
+    if (parts[0] === "META") {
+        const hasUid = Boolean(parts[2]);
+        return {
+            type: "meta",
+            totalRecords: toInt(parts[1]),
+            uid: hasUid ? parts[2] : null,
+            sessionTag: hasUid ? toInt(parts[3]) : null,
+            startUnixMs: toUnixMs(parts[4]),
+            sampleRateHz: hasUid ? toInt(parts[5]) : null,
+            interrupted: parts[6] === "1",
+            firmware: hasUid ? parts.slice(7).join(":") || null : null,
+        };
+    }
+    if (parts[0] === "END") return { type: "end", uid: parts[1] || null };
     return { type: "unknown", text };
 };
 
@@ -180,7 +305,7 @@ export const parseNotification = (bytes: Uint8Array): ParsedNotification => {
     const count = bytes[2];
     const sessionTag = bytes[3];
 
-    if (type !== PACKET_TYPE_LIVE && type !== PACKET_TYPE_SYNC) {
+    if (type !== PACKET_TYPE_LIVE && type !== PACKET_TYPE_SYNC && type !== PACKET_TYPE_PREDICTION) {
         return { kind: "invalid", reason: `nieznany typ ramki ${type}`, length: bytes.length };
     }
     if (version !== PROTOCOL_VERSION) {
@@ -189,6 +314,22 @@ export const parseNotification = (bytes: Uint8Array): ParsedNotification => {
             reason: `nieobsługiwana wersja protokołu ${version} (aplikacja obsługuje v${PROTOCOL_VERSION})`,
             length: bytes.length,
         };
+    }
+    if (type === PACKET_TYPE_PREDICTION) {
+        if (count === 0 || bytes.length !== PACKET_HEADER_SIZE + count * PREDICTION_SIZE) {
+            return { kind: "invalid", reason: `długość ${bytes.length} nie pasuje do ${count} wyników modelu`, length: bytes.length };
+        }
+        const predictionView = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+        const predictions: ModelPrediction[] = new Array(count);
+        for (let i = 0; i < count; i++) {
+            const o = PACKET_HEADER_SIZE + i * PREDICTION_SIZE;
+            predictions[i] = {
+                tDeviceMs: predictionView.getUint32(o, true),
+                scores: MODEL_LABELS.map((_, k) => predictionView.getUint8(o + 4 + k) / 255),
+                late: (predictionView.getUint8(o + 9) & PREDICTION_LATE) !== 0,
+            };
+        }
+        return { kind: "predictions", sessionTag, predictions };
     }
     if (count === 0 || count > MAX_SAMPLES_PER_PACKET) {
         return { kind: "invalid", reason: `niepoprawna liczba próbek ${count}`, length: bytes.length };

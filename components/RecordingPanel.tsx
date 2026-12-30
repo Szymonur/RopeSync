@@ -11,6 +11,8 @@ interface RecordingPanelProps {
     isRecording: boolean;
     isBusy: boolean;
     isSyncing: boolean;
+    // Łączność asekurujący - wspinacz; null = firmware bez tej informacji
+    climberLinked: boolean | null;
     stats: RecorderStats;
     deviceRateHz: number | null;
     receivedPerSecond: number;
@@ -34,6 +36,7 @@ const RecordingPanel = ({
     isRecording,
     isBusy,
     isSyncing,
+    climberLinked,
     stats,
     deviceRateHz,
     receivedPerSecond,
@@ -55,6 +58,17 @@ const RecordingPanel = ({
                 ESP: {deviceRateHz ?? "—"} Hz · odbiór: {receivedPerSecond} próbek/s · MTU: {mtu ?? "—"}
                 {invalidPackets > 0 ? ` · odrzucone ramki: ${invalidPackets}` : ""}
             </ThemedText>
+
+            {climberLinked !== null && (
+                <ThemedText style={[styles.link, { color: climberLinked ? "#4CAF50" : "#ff9800" }]}>
+                    {climberLinked ? "✓ Wspinacz połączony" : "✗ Brak łączności ze wspinaczem"}
+                </ThemedText>
+            )}
+            {climberLinked !== null && !isRecording && (
+                <ThemedText style={styles.subText}>
+                    Sesję możesz też zacząć i zakończyć, przytrzymując 5 s przycisk na urządzeniu wspinacza.
+                </ThemedText>
+            )}
 
             {!isRecording && (
                 <View style={styles.rateRow}>
@@ -128,6 +142,7 @@ const styles = StyleSheet.create({
     },
     title: { fontWeight: "bold", fontSize: 18, marginBottom: 6, textAlign: "center" },
     subText: { fontSize: 13, opacity: 0.8, textAlign: "center", marginBottom: 8 },
+    link: { fontSize: 14, fontWeight: "bold", textAlign: "center", marginBottom: 8 },
     rateRow: { flexDirection: "row", justifyContent: "space-between", gap: 6 },
     rateButton: { flex: 1, backgroundColor: "#555", paddingHorizontal: 4, marginVertical: 4 },
     rateButtonActive: { backgroundColor: "#2196F3" },

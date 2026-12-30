@@ -10,6 +10,8 @@ import DelayedActivityIndicator from "../../../components/DelayedActivityIndicat
 import EventLogger from "../../../components/EventLogger";
 import RecordingPanel from "../../../components/RecordingPanel";
 import RecordingSessionsList from "../../../components/RecordingSessionsList";
+import DetectionsPanel from "../../../components/DetectionsPanel";
+import DeviceSessionsPanel from "../../../components/DeviceSessionsPanel";
 
 import { useBLE } from "../../../lib/hooks/useBLE";
 import { useAddAscent } from "../../../lib/hooks/useAscents";
@@ -46,6 +48,11 @@ const DeviceScreen = () => {
         recordPointEvent,
         openIntervalEvent,
         closeIntervalEvent,
+        climberLinked,
+        detections,
+        deviceSessions,
+        downloadingUid,
+        downloadDeviceSession,
     } = useBLE();
 
     // Przytrzymywany przycisk zdarzenia - przewinięcie ekranu przerwałoby zdarzenie
@@ -157,7 +164,8 @@ const DeviceScreen = () => {
                     <RecordingPanel
                         isRecording={isRecording}
                         isBusy={isRecordingBusy}
-                        isSyncing={isSyncing}
+                        isSyncing={isSyncing || downloadingUid !== null}
+                        climberLinked={climberLinked}
                         stats={recorderStats}
                         deviceRateHz={deviceRateHz}
                         receivedPerSecond={updateRate}
@@ -178,7 +186,21 @@ const DeviceScreen = () => {
                         />
                     </RecordingPanel>
 
-                    {/* Panel Synchronizacji - dane z pamięci ESP trafiają do osobnej sesji na liście poniżej */}
+                    {isRecording && climberLinked !== null && <DetectionsPanel detections={detections} />}
+
+                    {/* Sesje w pamięci urządzenia asekurującego */}
+                    {deviceSessions !== null && (
+                        <DeviceSessionsPanel
+                            sessions={deviceSessions}
+                            downloadingUid={downloadingUid}
+                            progress={syncProgress}
+                            disabled={isRecording || downloadingUid !== null}
+                            onDownload={downloadDeviceSession}
+                        />
+                    )}
+
+                    {/* Starszy firmware: jedna synchronizacja bez listy sesji */}
+                    {climberLinked === null && deviceSessions === null && (
                     <View style={styles.syncBox}>
                         {!isSyncing ? (
                             <ThemedButton
@@ -201,6 +223,7 @@ const DeviceScreen = () => {
                             </View>
                         )}
                     </View>
+                    )}
 
                     <ThemedText style={styles.dataTitle}>
                         Dane na żywo ( {updateRate} Hz )
