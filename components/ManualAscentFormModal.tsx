@@ -297,7 +297,46 @@ return (
 
                             {/* --- PRAWA KOLUMNA: RESZTA FORMULARZA --- */}
                             <View style={isWeb ? styles.webRightColumn : undefined}>
-                                {!hideRouteSearch && (
+                                {!hideRouteSearch && selectedRoute && (
+                                    // Wybrana (albo właśnie dodana) droga - wyraźna karta zamiast wyszukiwarki; X wraca do szukania
+                                    <View style={[styles.selectedCard, { borderColor: theme.iconColourFocused, backgroundColor: theme.uiBackground }]}>
+                                        <View style={styles.selectedCardText}>
+                                            <ThemedText style={styles.selectedCardLabel}>
+                                                {createdRoute?.id_drogi === selectedRoute.id_drogi ? "Nowa droga" : "Wybrana droga"}
+                                            </ThemedText>
+                                            <ThemedText style={styles.selectedCardName}>{selectedRoute.nazwa_drogi}</ThemedText>
+                                            <ThemedText style={styles.selectedCardMeta}>
+                                                {selectedRoute.nazwa_rejonu} • {selectedRoute.typ_drogi}
+                                                {selectedRoute.wycena ? ` • ${selectedRoute.wycena}` : ""}
+                                            </ThemedText>
+                                        </View>
+                                        <TouchableOpacity
+                                            onPress={() => {
+                                                setSelectedRouteId("");
+                                                setCreatedRoute(null);
+                                            }}
+                                            style={styles.selectedCardClear}
+                                            accessibilityLabel="Zmień drogę"
+                                        >
+                                            <Ionicons name="close-circle" size={28} color={theme.iconColour} />
+                                        </TouchableOpacity>
+                                    </View>
+                                )}
+
+                                {!hideRouteSearch && !selectedRoute && showNewRoute && (
+                                    <NewRouteForm
+                                        initialName={routeFilter.trim()}
+                                        defaultPlace={deviceAscent ? "gym" : "rock"}
+                                        onCancel={() => setShowNewRoute(false)}
+                                        onCreated={(route) => {
+                                            setCreatedRoute(route);
+                                            setSelectedRouteId(route.id_drogi);
+                                            setShowNewRoute(false);
+                                        }}
+                                    />
+                                )}
+
+                                {!hideRouteSearch && !selectedRoute && !showNewRoute && (
                                     <>
                                         <ThemedText style={styles.label}>Szukaj drogi</ThemedText>
                                         <ThemedTextInput
@@ -348,27 +387,14 @@ return (
                                             )}
                                         </ScrollView>
 
-                                        {showNewRoute ? (
-                                            <NewRouteForm
-                                                initialName={routeFilter.trim()}
-                                                defaultPlace={deviceAscent ? "gym" : "rock"}
-                                                onCancel={() => setShowNewRoute(false)}
-                                                onCreated={(route) => {
-                                                    setCreatedRoute(route);
-                                                    setSelectedRouteId(route.id_drogi);
-                                                    setShowNewRoute(false);
-                                                }}
-                                            />
-                                        ) : (
-                                            <TouchableOpacity onPress={() => setShowNewRoute(true)} style={styles.newRouteLink}>
-                                                <Ionicons name="add-circle-outline" size={18} color={theme.iconColourFocused} />
-                                                <ThemedText style={{ fontWeight: "700" }}>Nie ma drogi na liście? Dodaj nową</ThemedText>
-                                            </TouchableOpacity>
-                                        )}
+                                        <TouchableOpacity onPress={() => setShowNewRoute(true)} style={styles.newRouteLink}>
+                                            <Ionicons name="add-circle-outline" size={18} color={theme.iconColourFocused} />
+                                            <ThemedText style={{ fontWeight: "700" }}>Nie ma drogi na liście? Dodaj nową</ThemedText>
+                                        </TouchableOpacity>
                                     </>
                                 )}
 
-                                {selectedRoute && (
+                                {hideRouteSearch && selectedRoute && (
                                     <ThemedText style={styles.selectedHint}>
                                         Wybrałeś: {selectedRoute.nazwa_drogi} • {selectedRoute.nazwa_rejonu} • {selectedRoute.typ_drogi}
                                         <ThemedText style={styles.selectedGrade}> {selectedRoute.wycena ? ` • ${selectedRoute.wycena}` : ""} </ThemedText>
@@ -528,6 +554,20 @@ const styles = StyleSheet.create({
         marginBottom: 12,
         gap: 6,
     },
+    selectedCard: {
+        flexDirection: "row",
+        alignItems: "center",
+        borderWidth: 2,
+        borderRadius: 14,
+        paddingVertical: 12,
+        paddingLeft: 14,
+        paddingRight: 6,
+    },
+    selectedCardText: { flex: 1 },
+    selectedCardLabel: { fontSize: 12, opacity: 0.7, fontWeight: "700", textTransform: "uppercase" },
+    selectedCardName: { fontSize: 18, fontWeight: "800", marginVertical: 2 },
+    selectedCardMeta: { opacity: 0.85 },
+    selectedCardClear: { padding: 6 },
     newRouteLink: {
         flexDirection: "row",
         alignItems: "center",
