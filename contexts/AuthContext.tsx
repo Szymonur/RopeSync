@@ -19,11 +19,14 @@ interface AuthContextData {
     accessToken: string | null;
     refreshToken: string | null;
     currentUserId: string | null;
+    // Konto deweloperskie widzi narzędzia urządzenia (dane na żywo, nagrywanie, eksport CSV)
+    isDeveloper: boolean;
     isLoading: boolean;
     login: (
         accessToken: string,
         refreshToken: string,
         userId: string,
+        isDeveloper?: boolean,
     ) => Promise<void>;
     logout: () => Promise<void>;
 }
@@ -51,6 +54,7 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
     const [accessToken, setAccessToken] = useState<string | null>(null);
     const [refreshToken, setRefreshToken] = useState<string | null>(null);
     const [currentUserId, setCurrentUserId] = useState<string | null>(null);
+    const [isDeveloper, setIsDeveloper] = useState<boolean>(false);
     const [isLoading, setIsLoading] = useState<boolean>(true);
     const queryClient = useQueryClient();
 
@@ -60,6 +64,7 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
                 const accessToken = await authStorage.getAccessToken();
                 const refreshToken = await authStorage.getRefreshToken();
                 const currentUserId = await authStorage.getCurrentUserId();
+                setIsDeveloper(await authStorage.getIsDeveloper());
 
                 if (accessToken) {
                     setAccessToken(accessToken);
@@ -84,13 +89,15 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
         accesToken: string,
         refreshToken: string,
         userId: string,
+        developer: boolean = false,
     ) => {
         queryClient.clear();
 		try {
 			await Promise.all([
         		authStorage.saveAccessToken(accesToken),
         		authStorage.saveRefreshToken(refreshToken),
-        		authStorage.saveCurrentUserId(userId)
+        		authStorage.saveCurrentUserId(userId),
+        		authStorage.saveIsDeveloper(developer),
         	]);
 		} catch (error) {
             console.error("Błąd podczas dodawania danych autoryzacji:", error);
@@ -98,6 +105,7 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
         setAccessToken(accesToken);
         setRefreshToken(refreshToken);
         setCurrentUserId(userId);
+        setIsDeveloper(developer);
     }, [queryClient]);
 
     const logout = useCallback(async () => {
@@ -117,12 +125,14 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
         setAccessToken(null);
         setRefreshToken(null);
         setCurrentUserId(null);
+        setIsDeveloper(false);
         queryClient.clear();
         try {
             await Promise.all([
                 authStorage.removeAccessToken(),
                 authStorage.removeRefreshToken(),
                 authStorage.removeCurrentUserId(),
+                authStorage.removeIsDeveloper(),
             ]);
         } catch (e) {
             console.error("Błąd podczas usuwania danych autoryzacji:", e);
@@ -144,11 +154,12 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
             accessToken,
             refreshToken,
             currentUserId,
+            isDeveloper,
             isLoading,
             login,
             logout,
         }),
-        [accessToken, refreshToken, currentUserId, isLoading, login, logout],
+        [accessToken, refreshToken, currentUserId, isDeveloper, isLoading, login, logout],
     );
 
     return (

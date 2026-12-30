@@ -33,7 +33,8 @@ const Login = () => {
     const handleSubmit = async () => {
         // Konto testowe offline (z .env) - bez sieci i bez backendu
         if (matchesOfflineAccount(userLogin, userPassword.trim())) {
-            await authContextLogin(OFFLINE_TOKEN, OFFLINE_TOKEN, OFFLINE_USER_ID);
+            // Konto testowe służy do pracy z urządzeniem - zawsze w trybie deweloperskim
+            await authContextLogin(OFFLINE_TOKEN, OFFLINE_TOKEN, OFFLINE_USER_ID, true);
             return;
         }
 
@@ -58,7 +59,7 @@ const Login = () => {
         try {
             const result = await userRepository.login(trimmedLogin, trimmedPassword);
 			if (result.accessToken && result.refreshToken && result.userId) {
-                await authContextLogin(result.accessToken, result.refreshToken, result.userId);
+                await authContextLogin(result.accessToken, result.refreshToken, result.userId, result.isDeveloper === true);
 			} else {
 				showSnackbar({
                 	message: "Błędne dane logowania!",

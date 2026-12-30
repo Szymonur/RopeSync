@@ -4,6 +4,8 @@ export interface User {
     email: string;
     firstName: string;
     lastName: string;
+    // Konto deweloperskie: narzędzia urządzenia (dane na żywo, nagrywanie, eksport)
+    isDeveloper?: boolean;
 }
 
 export interface LoginResponse extends User {

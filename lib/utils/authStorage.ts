@@ -4,6 +4,7 @@ import { Platform } from "react-native";
 const ACCESS_TOKEN_KEY = "jwt_access_token";
 const REFRESH_TOKEN_KEY = "jwt_refresh_token";
 const CURRENT_USER_ID = "current_user_id";
+const IS_DEVELOPER = "is_developer";
 
 // --- FUNKCJE POMOCNICZE ---
 
@@ -96,4 +97,17 @@ export const getCurrentUserId = async (): Promise<string | null> => {
 
 export const removeCurrentUserId = async (): Promise<void> => {
     await removeItem(CURRENT_USER_ID, "Błąd podczas usuwania akutlaniego id uzytkownika");
+};
+// --- KONTO DEWELOPERSKIE ---
+
+export const saveIsDeveloper = async (isDeveloper: boolean): Promise<void> => {
+    await saveItem(IS_DEVELOPER, isDeveloper ? "1" : "0", "Błąd podczas zapisywania typu konta");
+};
+
+export const getIsDeveloper = async (): Promise<boolean> => {
+    return (await getItem(IS_DEVELOPER, "Błąd podczas pobierania typu konta")) === "1";
+};
+
+export const removeIsDeveloper = async (): Promise<void> => {
+    await removeItem(IS_DEVELOPER, "Błąd podczas usuwania typu konta");
 };
