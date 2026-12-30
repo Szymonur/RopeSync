@@ -688,7 +688,27 @@ export const useBLE = () => {
     };
 
     useEffect(() => {
+        // Połączenie, które przeżyło poprzednią instancję hooka (np. przeładowanie aplikacji),
+        // jest niewidoczne dla tego ekranu, a urządzenie uważa telefon za podłączony - zrywamy je
+        manager
+            .connectedDevices([BLE_SERVICE_UUID])
+            .then((devices) =>
+                Promise.all(
+                    devices
+                        .filter((d) => d.id !== connectedDeviceRef.current?.id)
+                        .map((d) => manager.cancelDeviceConnection(d.id).catch(() => undefined)),
+                ),
+            )
+            .catch(() => undefined);
+
         return () => {
+            // Ekran znika (wylogowanie, zmiana widoku konta) - połączenie musi zniknąć razem z nim,
+            // inaczej urządzenie asekurującego nadal widzi podłączony telefon
+            const device = connectedDeviceRef.current;
+            if (device) {
+                manager.cancelDeviceConnection(device.id).catch(() => undefined);
+                connectedDeviceRef.current = null;
+            }
             manager.stopDeviceScan();
             if (scanTimeoutRef.current) clearTimeout(scanTimeoutRef.current);
             monitorSubscriptionRef.current?.remove();
