@@ -1,4 +1,5 @@
-import { Modal, Platform, StyleSheet, TouchableOpacity, View } from "react-native";
+import { Modal, Platform, ScrollView, StyleSheet, TouchableOpacity, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Ionicons from "@expo/vector-icons/Ionicons";
 
 import ThemedView from "../ThemedView";
@@ -27,6 +28,7 @@ interface Props {
 const SessionPreviewModal = ({ visible, timeline, onClose, onSave, onDiscard }: Props) => {
     const { colorScheme } = useTheme();
     const theme = Colors[colorScheme];
+    const insets = useSafeAreaInsets();
     if (!timeline) return null;
 
     const start = new Date(timeline.startTime);
@@ -35,8 +37,10 @@ const SessionPreviewModal = ({ visible, timeline, onClose, onSave, onDiscard }: 
 
     return (
         <Modal visible={visible} transparent animationType={Platform.OS === "web" ? "fade" : "slide"} onRequestClose={onClose} statusBarTranslucent>
-            <View style={styles.backdrop}>
-                <ThemedView style={styles.sheet}>
+            {/* Odstęp od paska stanu (modal jest pod nim - statusBarTranslucent) */}
+            <View style={[styles.backdrop, { paddingTop: insets.top + 24 }]}>
+                <ThemedView style={[styles.sheet, { paddingBottom: 20 + insets.bottom }]}>
+                    <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
                     <View style={styles.header}>
                         <ThemedText style={styles.title}>
                             {date}, {clock(start)} – {clock(end)}
@@ -67,6 +71,7 @@ const SessionPreviewModal = ({ visible, timeline, onClose, onSave, onDiscard }: 
                             <ThemedText style={styles.buttonText}>Zamknij</ThemedText>
                         </ThemedButton>
                     </View>
+                    </ScrollView>
                 </ThemedView>
             </View>
         </Modal>
@@ -77,7 +82,8 @@ export default SessionPreviewModal;
 
 const styles = StyleSheet.create({
     backdrop: { flex: 1, justifyContent: "flex-end", backgroundColor: "rgba(0,0,0,0.45)" },
-    sheet: { borderTopLeftRadius: 24, borderTopRightRadius: 24, padding: 20, gap: 10 },
+    sheet: { borderTopLeftRadius: 24, borderTopRightRadius: 24, paddingHorizontal: 20, paddingTop: 24, maxHeight: "100%" },
+    content: { gap: 10 },
     header: { flexDirection: "row", justifyContent: "space-between", alignItems: "center" },
     title: { fontSize: 18, fontWeight: "800" },
     close: { padding: 6 },
