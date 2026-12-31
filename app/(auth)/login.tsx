@@ -40,7 +40,7 @@ const Login = () => {
 
         if (!isConnected) {
 			showSnackbar({
-                message: "Problemy z siecią, sprawdz swoje połączenie internetowe!",
+                message: "Brak połączenia z internetem. Sprawdź połączenie i spróbuj ponownie.",
                 type: "warn",
             });
             return;
@@ -49,8 +49,8 @@ const Login = () => {
         const trimmedLogin = userLogin.trim();
         const trimmedPassword = userPassword.trim();
 
-        trimmedLogin ? setErrorLogin("") : setErrorLogin("Enter your login!");
-        trimmedPassword ? setErrorPassword("") : setErrorPassword("Enter your Password!");
+        trimmedLogin ? setErrorLogin("") : setErrorLogin("Podaj login!");
+        trimmedPassword ? setErrorPassword("") : setErrorPassword("Podaj hasło!");
 
         if (!trimmedLogin || !trimmedPassword) {
             return;
@@ -81,12 +81,12 @@ const Login = () => {
     return (
         <ThemedView style={styles.container} safe>
             <ThemedText title={true} style={styles.title}>
-                Login
+                Logowanie
             </ThemedText>
 
             <ThemedTextInput
                 autoFocus
-                label="Login or email"
+                label="Login lub e-mail"
                 autoCapitalize="none"
                 onChangeText={setUserLogin}
                 value={userLogin}
@@ -96,7 +96,7 @@ const Login = () => {
                 autoComplete="username"
             ></ThemedTextInput>
             <ThemedTextInput
-                label="Password"
+                label="Hasło"
                 onChangeText={setUserPassword}
                 autoCapitalize="none"
                 isPassword={true}
@@ -107,19 +107,19 @@ const Login = () => {
             ></ThemedTextInput>
 
             <ThemedButton onPress={handleSubmit} style={{ width: "100%" }}>
-                <ThemedText style={{ textAlign: "center" }}> Login </ThemedText>
+                <ThemedText style={{ textAlign: "center" }}>Zaloguj się</ThemedText>
             </ThemedButton>
             <Spacer height={100} />
 
             <Link href="/register">
                 <ThemedText style={{ textAlign: "center" }}>
-                    Register instead
+                    Nie masz konta? Zarejestruj się
                 </ThemedText>
             </Link>
             <Spacer />
             <Link href="/reset-password">
                 <ThemedText style={{ textAlign: "center" }}>
-                    Restart password
+                    Nie pamiętasz hasła?
                 </ThemedText>
             </Link>
         </ThemedView>

@@ -41,7 +41,7 @@ const RegionSectors = () => {
     return (
         <ThemedView style={styles.container}>
             <Stack.Screen
-                options={{ title: region?.nazwa_rejonu || "Sectors" }}
+                options={{ title: region?.nazwa_rejonu || "Sektory" }}
             />
             <FlatList
                 data={sectors}
@@ -68,7 +68,7 @@ const RegionSectors = () => {
                     </TouchableOpacity>
                 )}
                 ListEmptyComponent={
-                    <ThemedText>No sectors found in this region.</ThemedText>
+                    <ThemedText>Brak sektorów w tym rejonie.</ThemedText>
                 }
                 ListHeaderComponent={<Spacer height={20} />}
             />

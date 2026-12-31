@@ -34,7 +34,7 @@ const resetPassword = () => {
 
     const handleEmailBlur = () => {
         if (email && !validateEmail(email.trim())) {
-            setEmailError("Enter valid email address!");
+            setEmailError("Podaj poprawny adres e-mail!");
         } else if (email) {
             setEmailError("");
         }
@@ -45,8 +45,8 @@ const resetPassword = () => {
     const handleSubmit = async () => {
         if (!isConnected) {
             Alert.alert(
-                "No internet",
-                "You are currently offline. Please check your connection.",
+                "Brak internetu",
+                "Jesteś offline. Sprawdź połączenie z internetem.",
                 [{ text: "OK" }],
             );
             return;
@@ -54,10 +54,10 @@ const resetPassword = () => {
 
         const trimmedEmail = email.trim();
 
-        trimmedEmail ? setEmailError("") : setEmailError("Enter your Email!");
+        trimmedEmail ? setEmailError("") : setEmailError("Podaj adres e-mail!");
 
         if (trimmedEmail && !validateEmail(trimmedEmail)) {
-            setEmailError("Enter valid email address!");
+            setEmailError("Podaj poprawny adres e-mail!");
         }
 
         if (
@@ -80,18 +80,18 @@ const resetPassword = () => {
                 }),
             });
             if (response.status === 400) {
-                setEmailError("Enter correct Email!");
+                setEmailError("Podaj poprawny adres e-mail!");
             }
             if (response.status === 200) {
 				if(Platform.OS === "web"){
 					showSnackbar({
-						message: "Sprawdz swoją krzynkę pocztową. Jeśli dla tego adresu e-mail istnieje konto, wysłaliśmy link do zresetowania hasła. Na wszelki wypadek sprawdź folder ze spamem.",
+						message: "Sprawdź swoją skrzynkę pocztową. Jeśli dla tego adresu e-mail istnieje konto, wysłaliśmy link do zresetowania hasła. Na wszelki wypadek sprawdź folder ze spamem.",
 						type: "success",
 					});
 					router.replace("/(auth)/login");
 				} else {
                 	Alert.alert(
-                	    "Sprawdz swoją krzynkę pocztową",
+                	    "Sprawdź swoją skrzynkę pocztową",
                 	    "Jeśli dla tego adresu e-mail istnieje konto, wysłaliśmy link do zresetowania hasła. Na wszelki wypadek sprawdź folder ze spamem.",
                 	    [
                 	        {
@@ -127,15 +127,14 @@ const resetPassword = () => {
         <ThemedView style={styles.container} safe>
             <Spacer height={80} />
             <ThemedText title={true} style={styles.title}>
-                Reset password
+                Reset hasła
             </ThemedText>
             <ThemedText title={true} style={styles.infoText}>
-                Enter your email address and we’ll send you a link to reset your
-                password.
+                Podaj adres e-mail, a wyślemy Ci link do ustawienia nowego hasła.
             </ThemedText>
             <Spacer />
             <ThemedTextInput
-                label="Email"
+                label="E-mail"
                 keyboardType="email-address"
                 autoCapitalize="none"
                 onChangeText={(text) => {
@@ -149,7 +148,7 @@ const resetPassword = () => {
                 autoComplete="email"
             />
             <ThemedButton onPress={handleSubmit} style={{ width: "100%" }}>
-                <ThemedText style={{ textAlign: "center" }}>Send</ThemedText>
+                <ThemedText style={{ textAlign: "center" }}>Wyślij link</ThemedText>
             </ThemedButton>
         </ThemedView>
     );

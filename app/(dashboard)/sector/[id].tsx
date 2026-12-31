@@ -36,7 +36,7 @@ const SectorRoutes = () => {
     return (
         <ThemedView style={styles.container}>
             <Stack.Screen
-                options={{ title: sector?.nazwa_sektoru || "Routes" }}
+                options={{ title: sector?.nazwa_sektoru || "Drogi" }}
             />
             <FlatList
                 data={routes}
@@ -45,7 +45,7 @@ const SectorRoutes = () => {
                 renderItem={({ item }) => <RouteCard route={item} />}
                 ListEmptyComponent={
                     <ThemedText style={styles.emptyText}>
-                        No routes found in this sector.
+                        Brak dróg w tym sektorze.
                     </ThemedText>
                 }
                 ListHeaderComponent={<Spacer height={20} />}

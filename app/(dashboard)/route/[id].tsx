@@ -46,9 +46,9 @@ const RouteDetail = ({ routeId, isEmbedded = false }: RouteDetailProps) => {
     if (!route) {
         return (
             <ThemedView style={styles.container}>
-                {!isEmbedded && <Stack.Screen options={{ title: "Not Found" }} />}
+                {!isEmbedded && <Stack.Screen options={{ title: "Nie znaleziono" }} />}
                 <Spacer />
-                <ThemedText title style={styles.title}>Route does not exist</ThemedText>
+                <ThemedText title style={styles.title}>Ta droga nie istnieje</ThemedText>
             </ThemedView>
         );
     }

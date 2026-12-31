@@ -220,8 +220,8 @@ const Routes = () => {
 
             {showSearchBar && (
                 <ThemedTextInput
-                    label="Quick Search"
-                    placeholder="Regions, sectors or routes"
+                    label="Szybkie wyszukiwanie"
+                    placeholder="Rejony, sektory lub drogi"
                     value={searchQuery}
                     onChangeText={(text) => setSearchQuery(text)}
                     error={error}
@@ -250,7 +250,7 @@ const Routes = () => {
                     stickySectionHeadersEnabled={false}
                     ListEmptyComponent={
                         <ThemedText style={styles.emptyText}>
-                            No results found.
+                            Brak wyników.
                         </ThemedText>
                     }
                 />

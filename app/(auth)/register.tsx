@@ -53,19 +53,19 @@ const Register = () => {
 
     const handleEmailBlur = () => {
         if (email && !validateEmail(email.trim())) {
-            setEmailError("Enter valid email address!");
+            setEmailError("Podaj poprawny adres e-mail!");
         } else if (email) {
             setEmailError("");
         }
     };
 
     const passwordRequirements = [
-        { label: "at least 8 characters", check: (p: string) => p.length >= 8 },
-        { label: "lowercase letter", check: (p: string) => /[a-z]/.test(p) },
-        { label: "uppercase letter", check: (p: string) => /[A-Z]/.test(p) },
-        { label: "number", check: (p: string) => /[0-9]/.test(p) },
+        { label: "co najmniej 8 znaków", check: (p: string) => p.length >= 8 },
+        { label: "mała litera", check: (p: string) => /[a-z]/.test(p) },
+        { label: "wielka litera", check: (p: string) => /[A-Z]/.test(p) },
+        { label: "cyfra", check: (p: string) => /[0-9]/.test(p) },
         {
-            label: "special character",
+            label: "znak specjalny",
             check: (p: string) => /[!@#$%^&*(),.?":{}|<>]/.test(p),
         },
     ];
@@ -75,8 +75,8 @@ const Register = () => {
 const handleSubmit = async () => {
         if (!isConnected) {
             Alert.alert(
-                "No internet",
-                "You are currently offline. Please check your connection.",
+                "Brak internetu",
+                "Jesteś offline. Sprawdź połączenie z internetem.",
                 [{ text: "OK" }],
             );
             return;
@@ -95,33 +95,33 @@ const handleSubmit = async () => {
             req.check(trimmedPassword),
         );
         if (!isPasswordValid) {
-            setUserPasswordError("Password does not meet requirements!");
+            setUserPasswordError("Hasło nie spełnia wymagań!");
         }
 
         trimmedLogin
             ? setUserLoginError("")
-            : setUserLoginError("Enter your Login!");
+            : setUserLoginError("Podaj login!");
         trimmedPassword
             ? setUserPasswordError("")
-            : setUserPasswordError("Enter your Password!");
+            : setUserPasswordError("Podaj hasło!");
         trimmedPasswordRepeat
             ? setUserPasswordRepeatError("")
-            : setUserPasswordRepeatError("Repeat your password!");
+            : setUserPasswordRepeatError("Powtórz hasło!");
         trimmedFirstName
             ? setFirstNameError("")
-            : setFirstNameError("Enter your First Name!");
+            : setFirstNameError("Podaj imię!");
         trimmedLastName
             ? setLastNameError("")
-            : setLastNameError("Enter your Last Name!");
-        trimmedEmail ? setEmailError("") : setEmailError("Enter your Email!");
+            : setLastNameError("Podaj nazwisko!");
+        trimmedEmail ? setEmailError("") : setEmailError("Podaj adres e-mail!");
 
         if (trimmedEmail && !validateEmail(trimmedEmail)) {
-            setEmailError("Enter valid email address!");
+            setEmailError("Podaj poprawny adres e-mail!");
         }
 
         if (!ifPasswordRepeatCorreclty) {
-            setUserPasswordError("Passwords are not the same!");
-            setUserPasswordRepeatError("Passwords are not the same!");
+            setUserPasswordError("Hasła nie są takie same!");
+            setUserPasswordRepeatError("Hasła nie są takie same!");
         }
 
         if (
@@ -198,11 +198,11 @@ const handleSubmit = async () => {
                     <Spacer height={40} />
 
                     <ThemedText title={true} style={styles.title}>
-                        Register
+                        Rejestracja
                     </ThemedText>
 
                     <ThemedTextInput
-                        label="First Name"
+                        label="Imię"
                         onChangeText={setFirstName}
                         value={firstName}
                         error={firstNameError}
@@ -211,7 +211,7 @@ const handleSubmit = async () => {
                         autoComplete="name-given"
                     />
                     <ThemedTextInput
-                        label="Last Name"
+                        label="Nazwisko"
                         onChangeText={setLastName}
                         value={lastName}
                         error={lastNameError}
@@ -219,7 +219,7 @@ const handleSubmit = async () => {
                         autoComplete="name-family"
                     />
                     <ThemedTextInput
-                        label="Email"
+                        label="E-mail"
                         keyboardType="email-address"
                         autoCapitalize="none"
                         onChangeText={(text) => {
@@ -242,7 +242,7 @@ const handleSubmit = async () => {
                         autoComplete="username"
                     />
                     <ThemedTextInput
-                        label="Password"
+                        label="Hasło"
                         autoCapitalize="none"
                         isPassword={true}
                         onChangeText={(text) => {
@@ -285,7 +285,7 @@ const handleSubmit = async () => {
                     </ThemedView>
 
                     <ThemedTextInput
-                        label="Repeat Password"
+                        label="Powtórz hasło"
                         autoCapitalize="none"
                         isPassword={true}
                         onChangeText={setUserPasswordRepeat}
@@ -299,14 +299,14 @@ const handleSubmit = async () => {
 
                     <ThemedButton onPress={handleSubmit}>
                         <ThemedText style={styles.buttonText}>
-                            Register
+                            Zarejestruj się
                         </ThemedText>
                     </ThemedButton>
 
                     <Spacer height={20} />
 
                     <Link href="/login" style={{ textAlign: "center" }}>
-                        <ThemedText>Login instead</ThemedText>
+                        <ThemedText>Masz już konto? Zaloguj się</ThemedText>
                     </Link>
                     <Spacer height={40} />
                 </ScrollView>

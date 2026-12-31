@@ -31,12 +31,12 @@ const ChooseNewPassword = () => {
     const [passwordRepeatError, setPasswordRepeatError] = useState("");
 
     const passwordRequirements = [
-        { label: "at least 8 characters", check: (p: string) => p.length >= 8 },
-        { label: "lowercase letter", check: (p: string) => /[a-z]/.test(p) },
-        { label: "uppercase letter", check: (p: string) => /[A-Z]/.test(p) },
-        { label: "number", check: (p: string) => /[0-9]/.test(p) },
+        { label: "co najmniej 8 znaków", check: (p: string) => p.length >= 8 },
+        { label: "mała litera", check: (p: string) => /[a-z]/.test(p) },
+        { label: "wielka litera", check: (p: string) => /[A-Z]/.test(p) },
+        { label: "cyfra", check: (p: string) => /[0-9]/.test(p) },
         {
-            label: "special character",
+            label: "znak specjalny",
             check: (p: string) => /[!@#$%^&*(),.?":{}|<>]/.test(p),
         },
     ];
@@ -53,19 +53,19 @@ const ChooseNewPassword = () => {
         const ifPasswordRepeatCorreclty = trimmedPassword === trimmedPasswordRepeat;
 
         if (!isPasswordValid) {
-            setPasswordError("Password does not meet requirements!");
+            setPasswordError("Hasło nie spełnia wymagań!");
         } else {
             setPasswordError("");
         }
 
         if (!ifPasswordRepeatCorreclty) {
-            setPasswordRepeatError("Passwords are not the same!");
+            setPasswordRepeatError("Hasła nie są takie same!");
         } else {
             setPasswordRepeatError("");
         }
 
         if (!isPasswordValid || !ifPasswordRepeatCorreclty || !token) {
-            if (!token) Alert.alert("Error", "Invalid or missing reset token.");
+            if (!token) Alert.alert("Błąd", "Link do resetu hasła jest nieprawidłowy albo niepełny.");
             return;
         }
 
@@ -94,7 +94,7 @@ const ChooseNewPassword = () => {
             } else {
                 const data = await response.json();
 				showSnackbar({
-					message: `Błąd podczas restaru hasła. ${data.message}`,
+					message: `Błąd podczas resetu hasła. ${data.message}`,
 					type: "error",
 				});
             }
@@ -120,17 +120,17 @@ const ChooseNewPassword = () => {
                     <Spacer height={40} />
 
                     <ThemedText title={true} style={styles.title}>
-                        Reset Password
+                        Nowe hasło
                     </ThemedText>
 
                     <ThemedText style={styles.infoText}>
-                        Please enter your new password below.
+                        Wpisz nowe hasło poniżej.
                     </ThemedText>
 
                     <Spacer height={20} />
 
                     <ThemedTextInput
-                        label="New Password"
+                        label="Nowe hasło"
                         autoCapitalize="none"
                         isPassword={true}
                         onChangeText={(text) => {
@@ -173,7 +173,7 @@ const ChooseNewPassword = () => {
                     </ThemedView>
 
                     <ThemedTextInput
-                        label="Repeat New Password"
+                        label="Powtórz nowe hasło"
                         autoCapitalize="none"
                         isPassword={true}
                         onChangeText={(text) => {
@@ -190,7 +190,7 @@ const ChooseNewPassword = () => {
 
                     <ThemedButton onPress={handleSubmit}>
                         <ThemedText style={styles.buttonText}>
-                            Reset Password
+                            Ustaw nowe hasło
                         </ThemedText>
                     </ThemedButton>
 

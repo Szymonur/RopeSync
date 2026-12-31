@@ -26,7 +26,7 @@ const DashboardLayout = () => {
             <Stack.Screen
                 name="settings"
                 options={{
-                    title: "Settings",
+                    title: "Ustawienia",
                     headerShown: true,
                 }}
             />
@@ -40,21 +40,21 @@ const DashboardLayout = () => {
             <Stack.Screen
                 name="ascent/[id]"
                 options={{
-                    title: "Ascent Details",
+                    title: "Szczegóły przejścia",
                     headerShown: true,
                 }}
             />
             <Stack.Screen
                 name="region/[id]"
                 options={{
-                    title: "Sectors",
+                    title: "Sektory",
                     headerShown: true,
                 }}
             />
             <Stack.Screen
                 name="sector/[id]"
                 options={{
-                    title: "Routes",
+                    title: "Drogi",
                     headerShown: true,
                 }}
             />
@@ -68,7 +68,7 @@ const DashboardLayout = () => {
             <Stack.Screen
                 name="route/[id]"
                 options={{
-                    title: "Route Details",
+                    title: "Szczegóły drogi",
                     headerShown: true,
                 }}
             />
