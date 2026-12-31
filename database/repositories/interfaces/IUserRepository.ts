@@ -1,4 +1,4 @@
-import { LoginResponse, SearchUser, User } from '../../../types/user';
+import { LoginResponse, SearchUser, User, UserProfile } from '../../../types/user';
 
 export interface IUserRepository {
 	login(username: string, password: string): Promise<LoginResponse>;
@@ -7,4 +7,6 @@ export interface IUserRepository {
 	unfollowUser(userId: number): Promise<void>;
 	searchUsers(query: string): Promise<SearchUser[]>;
 	getCurrentUser(): Promise<User>;
+	// Profil innej osoby - tylko z serwera
+	getUserProfile(userId: number): Promise<UserProfile>;
 }

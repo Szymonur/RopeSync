@@ -56,6 +56,18 @@ const Index = () => {
         isRefetching,
     } = useFollowingFeed();
 
+    const openProfile = useCallback(
+        (userId: number) => {
+            isConnected
+                ? router.push(`/(dashboard)/user/${userId}`)
+                : showSnackbar({
+                      message: "Aby zobaczyć profil potrzebujesz połączenia z internetem!",
+                      type: "warn",
+                  });
+        },
+        [isConnected, router, showSnackbar],
+    );
+
 	const renderFeedItem = useCallback(({ item }: { item: any }) => (
 			<TouchableOpacity
 				style={isWeb ? styles.gridItem : undefined}
@@ -72,7 +84,13 @@ const Index = () => {
                 }}
             >
                 <ThemedCard style={[styles.feedCard, isWeb && { height: '100%' }]}>
-                    <View style={styles.authorRow}>
+                    {/* Autor: avatar i nick prowadzą do profilu, reszta karty - do przejścia */}
+                    <TouchableOpacity
+                        style={styles.authorRow}
+                        onPress={() => openProfile(item.id_uzytkownika)}
+                        accessibilityRole="link"
+                        accessibilityLabel={`Profil: ${item.imie} ${item.nazwisko}`}
+                    >
                         <View
                             style={[
                                 styles.avatar,
@@ -96,7 +114,7 @@ const Index = () => {
                                 {formatDate(item.data)}
                             </ThemedText>
                         </View>
-                    </View>
+                    </TouchableOpacity>
 
                     <ThemedText style={styles.routeName}>
                         {item.nazwa_drogi}
@@ -144,7 +162,7 @@ const Index = () => {
                     </View>
                 </ThemedCard>
             </TouchableOpacity>
-    ), [isWeb, isConnected, theme, router, showSnackbar]); // Zależności useCallback
+    ), [isWeb, isConnected, theme, router, showSnackbar, openProfile]); // Zależności useCallback
 
 
     return (

@@ -60,6 +60,10 @@ export class MobileAscentRepository extends ApiAscentRepository  {
     }
 
     async getUserStats(userId: number, signal?: AbortSignal): Promise<UserStats> {
+        // Lokalna baza ma tylko przejścia zalogowanego użytkownika - statystyki innej osoby liczy serwer
+        if (String(userId) !== (await getCurrentUserId())) {
+            return super.getUserStats(userId, signal);
+        }
         try {
             const counts = await this.db.getFirstAsync<{
                 total: number, 

@@ -20,3 +20,14 @@ export interface SearchUser {
     lastName: string;
     isFollowing: boolean;
 }
+// Profil innej osoby (GET /users/:id) - dane publiczne, bez e-maila
+export interface UserProfile {
+    id: number;
+    username: string;
+    firstName: string;
+    lastName: string;
+    followersCount: number;
+    followingCount: number;
+    isFollowing: boolean;
+    isMe: boolean;
+}

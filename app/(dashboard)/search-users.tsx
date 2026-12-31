@@ -159,7 +159,13 @@ const SearchUsers = () => {
                             return (
                                 <ThemedCard style={styles.userCard}>
                                     <View style={styles.rowTop}>
-                                        <View>
+                                        {/* Kliknięcie w osobę otwiera jej profil (także bez obserwowania) */}
+                                        <TouchableOpacity
+                                            style={styles.userInfo}
+                                            onPress={() => router.push(`/(dashboard)/user/${item.id}`)}
+                                            accessibilityRole="link"
+                                            accessibilityLabel={`Profil: ${item.firstName} ${item.lastName}`}
+                                        >
                                             <ThemedText style={styles.nameText}>
                                                 {item.firstName} {item.lastName}
                                             </ThemedText>
@@ -168,7 +174,7 @@ const SearchUsers = () => {
                                             >
                                                 @{item.username}
                                             </ThemedText>
-                                        </View>
+                                        </TouchableOpacity>
 
                                         <ThemedButton
                                             style={[
@@ -237,6 +243,10 @@ const styles = StyleSheet.create({
         justifyContent: "space-between",
         alignItems: "center",
         gap: 12,
+    },
+    userInfo: {
+        flex: 1,
+        paddingRight: 10,
     },
     nameText: {
         fontSize: 16,

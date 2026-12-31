@@ -25,12 +25,15 @@ interface ProfileStatsProps {
     stats: UserStats;
     isLoading?: boolean;
     refreshControl?: React.ReactElement<RefreshControlProps>;
+    // Na górze przewijanej listy - np. nagłówek profilu innej osoby (przycisk Obserwuj, liczniki)
+    header?: React.ReactNode;
 }
 
 const ProfileStats = ({
     stats,
     isLoading,
     refreshControl,
+    header,
 }: ProfileStatsProps) => {
     const { colorScheme } = useTheme();
     const theme = Colors[colorScheme];
@@ -95,6 +98,7 @@ const ProfileStats = ({
 			{Platform.OS == "web" &&
 				<Spacer/>
 			}
+            {header}
             <ThemedText title style={styles.sectionTitle}>
                 Życiówki
             </ThemedText>

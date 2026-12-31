@@ -52,3 +52,14 @@ export const useCurrentUser = (userId: number) =>{
         enabled: !!userId,
     });
 }
+
+// Profil innej osoby (ekran user/[id]); obserwowanie odświeża go przez klucz 'user-profile'
+export const useUserProfile = (userId: number) => {
+    const { userRepository } = useRepositories();
+
+    return useQuery({
+        queryKey: ['user-profile', userId],
+        queryFn: () => userRepository.getUserProfile(userId),
+        enabled: Number.isInteger(userId) && userId > 0,
+    });
+};

@@ -1,6 +1,8 @@
+import { NetworkError } from "../../../lib/api/errors";
+import { ApiRequestError } from "./APIAscentRepository";
 import api from "../../../lib/api/client";
 import { IUserRepository } from "../interfaces/IUserRepository";
-import { LoginResponse, SearchUser, User } from '../../../types/user';
+import { LoginResponse, SearchUser, User, UserProfile } from '../../../types/user';
 
 export class ApiUserRepository implements IUserRepository {
 
@@ -34,6 +36,18 @@ export class ApiUserRepository implements IUserRepository {
 
     async unfollowUser(userId: number): Promise<void> {
         await api.delete(`/users/${userId}/followers`);
+    }
+
+    async getUserProfile(userId: number): Promise<UserProfile> {
+        try {
+            const { data } = await api.get<{ message: string; user: UserProfile }>(`/users/${userId}`);
+            return data.user;
+        } catch (error: any) {
+            if (error.response) {
+                throw new ApiRequestError("Nie udało się pobrać profilu użytkownika.", error.response.status);
+            }
+            throw new NetworkError();
+        }
     }
 
     async searchUsers(phrase: string): Promise<SearchUser[]> {

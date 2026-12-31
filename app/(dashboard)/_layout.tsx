@@ -59,6 +59,13 @@ const DashboardLayout = () => {
                 }}
             />
             <Stack.Screen
+                name="user/[id]"
+                options={{
+                    title: "Profil",
+                    headerShown: true,
+                }}
+            />
+            <Stack.Screen
                 name="route/[id]"
                 options={{
                     title: "Route Details",
