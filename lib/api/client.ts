@@ -1,15 +1,23 @@
 import { reportBackgroundError } from "./errors";
 import axios from "axios";
+import { Platform } from "react-native";
 import * as authStorage from "../utils/authStorage";
 import { API_URL } from "./baseUrl";
 
 const REQUEST_TIMEOUT_MS = 15000;
 
+// Wersja webowa: nagłówek X-Client mówi serwerowi, żeby refresh token trzymał w ciasteczku HttpOnly,
+// a withCredentials pozwala przeglądarce to ciasteczko wysłać (tylko do ścieżek /auth).
+const isWeb = Platform.OS === "web";
+export const clientHeaders: Record<string, string> = isWeb ? { "X-Client": "web" } : {};
+
 const api = axios.create({
     baseURL: API_URL,
     timeout: REQUEST_TIMEOUT_MS,
+    withCredentials: isWeb,
     headers: {
         "Content-Type": "application/json",
+        ...clientHeaders,
     },
 });
 
@@ -43,16 +51,18 @@ const refreshAccessToken = async (): Promise<string | null> => {
     if (!refreshToken) {
         return null;
     }
+    // Web: token jedzie w ciasteczku HttpOnly (skrypt go nie zna), telefon: w treści żądania
+    const cookieSession = authStorage.isWebCookieSession(refreshToken);
 
     const response = await fetch(`${API_URL}/auth/refresh`, {
         method: "POST",
+        credentials: cookieSession ? "include" : "omit",
         headers: {
             Accept: "application/json",
             "Content-Type": "application/json",
+            ...clientHeaders,
         },
-        body: JSON.stringify({
-            refreshToken: refreshToken,
-        }),
+        body: cookieSession ? undefined : JSON.stringify({ refreshToken }),
     });
 
     if (response.status === 401 || response.status === 403) {

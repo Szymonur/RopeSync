@@ -1,4 +1,4 @@
-import { StyleSheet, Alert } from "react-native";
+import { StyleSheet, Alert, Platform } from "react-native";
 import { Link } from "expo-router";
 import { Colors } from "../../constants/Colors";
 
@@ -16,6 +16,7 @@ import { useSnackbar } from "../../contexts/SnackbarContext";
 
 import { useState } from "react";
 import { OFFLINE_TOKEN, OFFLINE_USER_ID, matchesOfflineAccount } from "../../lib/utils/offlineAccount";
+import { WEB_COOKIE_SESSION } from "../../lib/utils/authStorage";
 
 const Login = () => {
     const { login: authContextLogin } = useAuth();
@@ -58,8 +59,10 @@ const Login = () => {
 
         try {
             const result = await userRepository.login(trimmedLogin, trimmedPassword);
-			if (result.accessToken && result.refreshToken && result.userId) {
-                await authContextLogin(result.accessToken, result.refreshToken, result.userId, result.isDeveloper === true);
+			// Wersja webowa nie dostaje refresh tokenu w treści - serwer ustawia ciasteczko HttpOnly
+			const refreshToken = result.refreshToken ?? (Platform.OS === "web" ? WEB_COOKIE_SESSION : undefined);
+			if (result.accessToken && refreshToken && result.userId) {
+                await authContextLogin(result.accessToken, refreshToken, result.userId, result.isDeveloper === true);
 			} else {
 				showSnackbar({
                 	message: "Błędne dane logowania!",

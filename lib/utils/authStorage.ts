@@ -1,10 +1,20 @@
 import * as SecureStore from "expo-secure-store";
 import { Platform } from "react-native";
+import { OFFLINE_TOKEN } from "./offlineAccount";
 
 const ACCESS_TOKEN_KEY = "jwt_access_token";
 const REFRESH_TOKEN_KEY = "jwt_refresh_token";
 const CURRENT_USER_ID = "current_user_id";
 const IS_DEVELOPER = "is_developer";
+
+// Wersja webowa: refresh token jest w ciasteczku HttpOnly ustawianym przez serwer - skrypty strony
+// (także wstrzyknięte przez XSS) nie mogą go odczytać. W pamięci lokalnej przeglądarki zostaje tylko
+// znacznik, że sesja istnieje, a access token żyje wyłącznie w pamięci karty i po przeładowaniu strony
+// jest odtwarzany przez /auth/refresh. Aplikacja mobilna trzyma oba tokeny w SecureStore.
+export const WEB_COOKIE_SESSION = "cookie-session";
+const isWeb = Platform.OS === "web";
+// Klucze, których na webie nie zapisujemy w localStorage (tylko pamięć karty)
+const memoryOnlyOnWeb = (key: string) => key === ACCESS_TOKEN_KEY;
 
 // --- FUNKCJE POMOCNICZE ---
 
@@ -14,6 +24,7 @@ const memoryCache = new Map<string, string | null>();
 
 const saveItem = async (key: string, value: string, errorMessage: string): Promise<void> => {
     memoryCache.set(key, value);
+    if (isWeb && memoryOnlyOnWeb(key)) return;
     try {
         if (Platform.OS === "web") {
             localStorage.setItem(key, value);
@@ -29,6 +40,7 @@ const getItem = async (key: string, errorMessage: string): Promise<string | null
     if (memoryCache.has(key)) {
         return memoryCache.get(key) ?? null;
     }
+    if (isWeb && memoryOnlyOnWeb(key)) return null;
     try {
         let value: string | null;
         if (Platform.OS === "web") {
@@ -73,13 +85,32 @@ export const removeAccessToken = async (): Promise<void> => {
 
 // --- REFRESH TOKEN ---
 
+// Na webie prawdziwy token jest w ciasteczku - zapisujemy tylko znacznik sesji
+// (wyjątek: konto offline, którego "token" jest stałą, a nie sekretem)
+const webSessionValue = (token: string) => (token === OFFLINE_TOKEN ? token : WEB_COOKIE_SESSION);
+
 export const saveRefreshToken = async (token: string): Promise<void> => {
-    await saveItem(REFRESH_TOKEN_KEY, token, "Błąd podczas zapisywania Refresh Tokenu");
+    await saveItem(REFRESH_TOKEN_KEY, isWeb ? webSessionValue(token) : token, "Błąd podczas zapisywania Refresh Tokenu");
 };
 
 export const getRefreshToken = async (): Promise<string | null> => {
-    return await getItem(REFRESH_TOKEN_KEY, "Błąd podczas pobierania Refresh Tokenu");
+    const value = await getItem(REFRESH_TOKEN_KEY, "Błąd podczas pobierania Refresh Tokenu");
+    // Sesja webowa sprzed przejścia na ciasteczko: token leżał w localStorage - usuwamy go
+    // (i stary access token); użytkownik zaloguje się ponownie i dostanie ciasteczko
+    if (isWeb && value && value !== WEB_COOKIE_SESSION && value !== OFFLINE_TOKEN) {
+        await removeItem(REFRESH_TOKEN_KEY, "Błąd podczas usuwania starego Refresh Tokenu");
+        try {
+            localStorage.removeItem(ACCESS_TOKEN_KEY);
+        } catch {
+            // brak dostępu do localStorage - nic do sprzątania
+        }
+        return null;
+    }
+    return value;
 };
+
+// Sesja webowa: refresh token w ciasteczku HttpOnly (klient wysyła żądania z credentials)
+export const isWebCookieSession = (token: string | null | undefined): boolean => token === WEB_COOKIE_SESSION;
 
 export const removeRefreshToken = async (): Promise<void> => {
     await removeItem(REFRESH_TOKEN_KEY, "Błąd podczas usuwania Refresh Tokenu");

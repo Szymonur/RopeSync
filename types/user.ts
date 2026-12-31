@@ -9,7 +9,8 @@ export interface User {
 }
 
 export interface LoginResponse extends User {
-	refreshToken: string;
+	// Brak w wersji webowej: serwer ustawia wtedy ciasteczko HttpOnly
+	refreshToken?: string;
 	accessToken: string;
 }
 

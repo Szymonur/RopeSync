@@ -9,7 +9,7 @@ import React, {
 } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import * as authStorage from "../lib/utils/authStorage";
-import api, { setAuthFailureHandler } from "../lib/api/client";
+import api, { clientHeaders, setAuthFailureHandler } from "../lib/api/client";
 import { API_URL } from "../lib/api/baseUrl";
 import { isOfflineSession } from "../lib/utils/offlineAccount";
 
@@ -104,7 +104,8 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
             console.error("Błąd podczas dodawania danych autoryzacji:", error);
 		}
         setAccessToken(accesToken);
-        setRefreshToken(refreshToken);
+        // Web: w stanie trzymamy znacznik sesji z ciasteczka, nie sam token
+        setRefreshToken(await authStorage.getRefreshToken());
         setCurrentUserId(userId);
         setIsDeveloper(developer);
     }, [queryClient]);
@@ -115,10 +116,13 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
             .getRefreshToken()
             .then((token) => {
                 if (!token || isOfflineSession(token)) return;
+                // Web: serwer bierze token z ciasteczka HttpOnly i je usuwa
+                const cookieSession = authStorage.isWebCookieSession(token);
                 return fetch(`${API_URL}/auth/logout`, {
                     method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ refreshToken: token }),
+                    credentials: cookieSession ? "include" : "omit",
+                    headers: { "Content-Type": "application/json", ...clientHeaders },
+                    body: cookieSession ? undefined : JSON.stringify({ refreshToken: token }),
                 });
             })
             .catch(() => undefined);

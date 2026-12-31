@@ -7,7 +7,7 @@ Część systemu „System do monitorowania i analizy aktywności wspinaczkowych
 ## Funkcje
 
 **Konto i społeczność**
-- rejestracja, logowanie, reset hasła e-mailem; sesja na tokenach JWT z automatycznym odświeżaniem i rotacją refresh tokenów, przechowywanych w Expo Secure Store,
+- rejestracja, logowanie, reset hasła e-mailem; sesja na tokenach JWT z automatycznym odświeżaniem i rotacją refresh tokenów, przechowywanych w Expo Secure Store (w wersji webowej refresh token jest w ciasteczku HttpOnly ustawianym przez serwer, a access token tylko w pamięci karty),
 - feed przejść obserwowanych osób z reakcjami („lubię to”) i powiadomieniami,
 - wyszukiwanie wspinaczy, obserwowanie, profil innej osoby z jej statystykami,
 - własny profil: liczba przejść według typu, życiówki, rozkład wycen, aktywność tygodniowa.
@@ -136,6 +136,7 @@ npm run check     # sprawdzenie typów (tsc) + testy
 | `lib/utils/__tests__/routeId.test.ts`, `gradeRank.test.ts` | ID drogi zgodne z serwerem, kolejność wycen |
 | `database/catalog/__tests__/applyCatalog.test.ts` | pełna i różnicowa synchronizacja katalogu na SQLite, drogi dodane offline |
 | `lib/api/__tests__/errors.test.ts` | klasyfikacja błędów i komunikaty dla użytkownika |
+| `lib/utils/__tests__/authStorage.web.test.ts` | wersja webowa: tokeny poza localStorage, znacznik sesji z ciasteczka, usunięcie starej sesji |
 
 ## Struktura
 
