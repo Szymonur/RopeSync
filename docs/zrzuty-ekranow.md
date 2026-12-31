@@ -8,7 +8,7 @@ Każda rycina składa się z 2–3 ekranów obok siebie (`subfigure`, ok. 0,3 `\
 
 1. Backend na Dockerze po `npm run db:init` i `npm run db:seed`.
 2. Feed i profil innej osoby: zaloguj się jako `kasia_alpinistka` i `michal_crag` (hasło `Password1!`), dodaj każdemu 2–3 przejścia; potem jako `szymon_climber` (obserwuje oba konta) polub jedno przejście.
-3. Czytelny Heightline (rycina 2): w RopeSyncBackend `npm run db:demo-ascent -- szymon_climber` (opcjonalnie fragment nazwy drogi jako drugi argument), potem w aplikacji odśwież listę przejść. Przejście ma 3 wpinki, krótką linę, odpadnięcie i blok co 1,8 m.
+3. Czytelny Heightline (rycina 2): w RopeSyncBackend `npm run db:demo-ascent -- szymon_climber` (opcjonalnie fragment nazwy drogi jako drugi argument), potem w aplikacji odśwież listę przejść. Przejście ma 3 wpinki, krótką linę, odpadnięcie i blok; odpadnięcie jest 0,6 m nad wpinką, żeby pokazać przesuwanie kart.
 4. Przejście z urządzenia (rycina 1): firmware `belayer-demo`, w Serial Monitorze `s 2`, start z aplikacji, po końcu scenariusza otwórz listę w urządzeniu.
 5. Ten sam motyw i ten sam rozmiar wyświetlania na wszystkich zrzutach, pasek stanu bez powiadomień, klawiatura schowana.
 
