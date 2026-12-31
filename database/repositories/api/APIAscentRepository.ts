@@ -1,3 +1,4 @@
+import { NetworkError } from "../../../lib/api/errors";
 import api from "../../../lib/api/client";
 import { IAscentRepository } from "../interfaces/IAscentRepository";
 import { Ascent, AscentStyle, UserStats, AscenFeedItem } from '../../../types/ascent';
@@ -24,9 +25,9 @@ export class ApiAscentRepository implements IAscentRepository {
             return response.data.ascents;
         } catch (error: any) {
             if (error.response) {
-                throw new Error("Wystąpił błąd podczas pobierania przejść.");
+                throw new ApiRequestError("Wystąpił błąd podczas pobierania przejść.", error.response.status);
             }
-            throw new Error("Problem z połączeniem sieciowym.");
+            throw new NetworkError();
         }
     }
 	async getAscentsCount(signal?: AbortSignal): Promise<number>{
@@ -37,7 +38,7 @@ export class ApiAscentRepository implements IAscentRepository {
             if (error.response) {
                 throw new Error("Wystąpił błąd podczas pobierania liczby przejść.", error);
             }
-        	throw new Error("Problem z połączeniem sieciowym.");
+        	throw new NetworkError();
         }
 	}
 	// Synchronizacja różnicowa: zmiany od kursora (bez kursora - wszystkie przejścia użytkownika)
@@ -61,7 +62,7 @@ export class ApiAscentRepository implements IAscentRepository {
 			if (error.response) {
 				throw new ApiRequestError("Wystąpił błąd podczas pobierania zmian przejść.", error.response.status);
 			}
-			throw new Error("Problem z połączeniem sieciowym.");
+			throw new NetworkError();
 		}
 	}
 
@@ -78,9 +79,9 @@ export class ApiAscentRepository implements IAscentRepository {
 			};
 		} catch (error: any) {
 			if (error.response) {
-				throw new Error("Wystąpił błąd podczas wyznaczania różnic synchronizacji.");
+				throw new ApiRequestError("Wystąpił błąd podczas wyznaczania różnic synchronizacji.", error.response.status);
 			}
-			throw new Error("Problem z połączeniem sieciowym.");
+			throw new NetworkError();
 		}
 	}
 
@@ -93,9 +94,9 @@ export class ApiAscentRepository implements IAscentRepository {
             return response.data.ascents;
         } catch (error: any) {
             if (error.response) {
-                throw new Error("Wystąpił błąd podczas wyznaczania różnic synchronizacji.");
+                throw new ApiRequestError("Wystąpił błąd podczas wyznaczania różnic synchronizacji.", error.response.status);
             }
-        	throw new Error("Problem z połączeniem sieciowym.");
+        	throw new NetworkError();
 		}
 	}
 
@@ -106,9 +107,9 @@ export class ApiAscentRepository implements IAscentRepository {
 			return response.data.ascent;
 		} catch (error: any) {
             if (error.response) {
-                throw new Error("Wystąpił błąd podczas pobierania szczegułów przejscia.");
+                throw new ApiRequestError("Wystąpił błąd podczas pobierania szczegułów przejscia.", error.response.status);
             }
-        	throw new Error("Problem z połączeniem sieciowym.");
+        	throw new NetworkError();
         }
 	}
 	async getStyles(): Promise<AscentStyle[]> {
@@ -117,9 +118,9 @@ export class ApiAscentRepository implements IAscentRepository {
 			return response.data.styles;
 		} catch (error: any) {
             if (error.response) {
-                throw new Error("Wystąpił błąd podczas pobierania mozliwych styli przejść.");
+                throw new ApiRequestError("Wystąpił błąd podczas pobierania mozliwych styli przejść.", error.response.status);
             }
-        	throw new Error("Problem z połączeniem sieciowym.");
+        	throw new NetworkError();
         }
 	}
 	async deleteAscent(ascentId: string): Promise<void> {
@@ -129,9 +130,9 @@ export class ApiAscentRepository implements IAscentRepository {
             // Przejścia już nie ma na serwerze - cel osiągnięty (idempotentne usuwanie)
             if (error.response?.status === 404) return;
             if (error.response) {
-                throw new Error("Wystąpił błąd podczas usuwania przejscia.");
+                throw new ApiRequestError("Wystąpił błąd podczas usuwania przejscia.", error.response.status);
             }
-        	throw new Error("Problem z połączeniem sieciowym.");
+        	throw new NetworkError();
         }
 	}
 	async addAscent(ascent: Ascent): Promise<void> {
@@ -145,7 +146,7 @@ export class ApiAscentRepository implements IAscentRepository {
                     typeof error.response.data?.message === "string" ? error.response.data.message : undefined,
                 );
             }
-        	throw new Error("Problem z połączeniem sieciowym.");
+        	throw new NetworkError();
         }
 	}
 	async getUserStats(userId: number, signal?: AbortSignal): Promise<UserStats>{
@@ -154,9 +155,9 @@ export class ApiAscentRepository implements IAscentRepository {
 			return response.data.stats;
 		} catch (error: any) {
             if (error.response) {
-                throw new Error("Wystąpił błąd podczas pobierania statystyk uzytkownika.");
+                throw new ApiRequestError("Wystąpił błąd podczas pobierania statystyk uzytkownika.", error.response.status);
             }
-        	throw new Error("Problem z połączeniem sieciowym.");
+        	throw new NetworkError();
         }
 	}
 	async getFollowingFeed(signal?: AbortSignal): Promise<AscenFeedItem[]> {
@@ -165,9 +166,9 @@ export class ApiAscentRepository implements IAscentRepository {
 			return response.data.feed;
 		} catch (error: any) {
             if (error.response) {
-                throw new Error("Wystąpił błąd podczas pobierania feedu");
+                throw new ApiRequestError("Wystąpił błąd podczas pobierania feedu", error.response.status);
             }
-        	throw new Error("Problem z połączeniem sieciowym.");
+        	throw new NetworkError();
         }
 	}
 }

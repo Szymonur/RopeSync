@@ -1,3 +1,4 @@
+import { reportBackgroundError } from "./errors";
 import axios from "axios";
 import * as authStorage from "../utils/authStorage";
 import { API_URL } from "./baseUrl";
@@ -106,10 +107,8 @@ api.interceptors.response.use(
                     return api(originalRequest);
                 }
             } catch (refreshError) {
-                console.error(
-                    "Error during refresh access token",
-                    refreshError,
-                );
+                // Brak sieci przy odświeżaniu to nie błąd w kodzie - zgłasza go tylko reportBackgroundError
+                reportBackgroundError("Odświeżanie sesji", refreshError);
                 return Promise.reject(refreshError);
             }
         }

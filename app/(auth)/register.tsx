@@ -6,6 +6,7 @@ import {
     ScrollView,
 } from "react-native";
 import { Link, useRouter } from "expo-router";
+import { reportBackgroundError } from "../../lib/api/errors";
 
 import ThemedView from "../../components/ThemedView";
 import ThemedText from "../../components/ThemedText";
@@ -174,7 +175,7 @@ const handleSubmit = async () => {
                 });
             } else {
                 // Błąd sieci lub inny niespodziewany błąd serwera (500)
-                console.error("Network request failed", error);
+                reportBackgroundError("Rejestracja", error);
                 showSnackbar({
                     message: "Coś poszło nie tak! Sprawdź swoje połączenie sieciowe.",
                     type: "error",

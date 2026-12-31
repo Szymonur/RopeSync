@@ -10,6 +10,10 @@ import { WebAscentRepository } from "../../database/repositories/web/AscentRepos
 import { ApiRequestError } from "../../database/repositories/api/APIAscentRepository";
 import { syncCatalog } from "../../database/catalog/syncCatalog";
 import { isOfflineSession } from "../utils/offlineAccount";
+import { devLog, isConnectivityProblem, reportBackgroundError } from "../api/errors";
+import { useSnackbar } from "../../contexts/SnackbarContext";
+
+const OUTAGE_MESSAGE = "Brak połączenia z serwerem. Zmiany zapisują się w telefonie i wyślą się automatycznie.";
 import { parseTimeline } from "../recording/heightline";
 
 // Zapytania React Query oparte o lokalny katalog - do odświeżenia po jego podmianie
@@ -31,6 +35,11 @@ export const useSyncManager = () => {
     const queryClient = useQueryClient();
     const isSyncing = useRef(false);
     const errorsResetForUser = useRef<number | null>(null);
+    const { showSnackbar } = useSnackbar();
+    // Komunikat o niedostępnym serwerze pokazujemy raz - aż do udanej synchronizacji
+    const outageNotified = useRef(false);
+    // Odrzucone przejścia zgłaszamy raz na uruchomienie aplikacji (i tak są ponawiane tylko raz)
+    const rejectedNotified = useRef(false);
 
     const syncAscents = useCallback(async () => {
         if (!currentUserId || offline || !isConnected || isSyncing.current) return;
@@ -40,6 +49,14 @@ export const useSyncManager = () => {
         const repositoryWeb = new WebAscentRepository();
         let localDataChanged = false;
         let catalogChanged = false;
+        // Serwer nieosiągalny albo chwilowo niedostępny - kolejne kroki sieciowe pomijamy
+        let unreachable = false;
+        let pushed = 0;
+        let rejected = 0;
+        const report = (context: string, error: unknown) => {
+            if (isConnectivityProblem(error)) unreachable = true;
+            reportBackgroundError(context, error);
+        };
 
         try {
             isSyncing.current = true;
@@ -55,34 +72,38 @@ export const useSyncManager = () => {
             try {
                 catalogChanged = await syncCatalog(db);
             } catch (error) {
-                console.error("Błąd podczas synchronizacji katalogu:", error);
+                report("Synchronizacja katalogu", error);
             }
 
             // 0b. Drogi dodane offline - przed przejściami, bo serwer przyjmie przejście tylko do znanej drogi
             try {
-                const sentRoutes = await new MobileRouteRepository(db).pushPendingRoutes();
-                if (sentRoutes > 0) catalogChanged = true;
+                if (!unreachable) {
+                    const sentRoutes = await new MobileRouteRepository(db).pushPendingRoutes();
+                    if (sentRoutes > 0) {
+                        catalogChanged = true;
+                        pushed += sentRoutes;
+                    }
+                }
             } catch (error) {
-                console.error("Błąd podczas wysyłania nowych dróg:", error);
+                report("Wysyłanie nowych dróg", error);
             }
 
             // 1. Synchronizacja USUWANIA
-            const deletions = await repository.getUnsyncedDeletions(userId);
+            const deletions = unreachable ? [] : await repository.getUnsyncedDeletions(userId);
             for (const ascent of deletions) {
                 try {
                     // 404 (już usunięte na serwerze) jest traktowane jako sukces w ApiAscentRepository
                     await repositoryWeb.deleteAscent(ascent.id_przejscia);
                     await repository.deleteAscentPermanently(ascent.id_przejscia);
+                    pushed++;
                 } catch (error) {
-                    console.error(
-                        `Błąd podczas usuwania przejścia ${ascent.id_przejscia} z serwera:`,
-                        error,
-                    );
+                    report(`Usuwanie przejścia ${ascent.id_przejscia} z serwera`, error);
+                    if (unreachable) break;
                 }
             }
 
             // 2. Synchronizacja DODAWANIA
-            const unsynced = await repository.getUnsyncedAscents(userId);
+            const unsynced = unreachable ? [] : await repository.getUnsyncedAscents(userId);
             for (const ascent of unsynced) {
                 try {
                     await repositoryWeb.addAscent({
@@ -98,6 +119,7 @@ export const useSyncManager = () => {
                     });
 
                     await repository.markAsSynced(ascent.id_przejscia);
+                    pushed++;
                 } catch (error) {
                     const permanent = isPermanentError(error);
                     try {
@@ -112,17 +134,19 @@ export const useSyncManager = () => {
                     }
                     if (permanent) {
                         // Serwer odrzucił dane - ponowimy przy następnym uruchomieniu, ale to nie awaria aplikacji
-                        console.warn(
+                        rejected++;
+                        devLog(
                             `Serwer odrzucił przejście ${ascent.id_przejscia} (droga ${ascent.id_drogi}, styl ${ascent.nazwa_stylu}): HTTP ${error.status} ${error.serverMessage ?? ""}`,
                         );
                     } else {
-                        console.error(`Błąd synchronizacji przejścia ${ascent.id_przejscia}:`, error);
+                        report(`Wysyłanie przejścia ${ascent.id_przejscia}`, error);
+                        if (unreachable) break;
                     }
                 }
             }
 
             // 3. Pobranie zmian z serwera (przejścia dodane / zmienione / usunięte np. przez web)
-            try {
+            if (!unreachable) try {
                 // ID zsynchronizowane PRZED zapytaniem - tylko one mogą zostać uznane za usunięte na serwerze.
                 // Przejścia wysyłane w tle w trakcie tej synchronizacji są dzięki temu bezpieczne.
                 const syncedIdsBefore = await repository.getSyncedAscentIds(userId);
@@ -172,12 +196,35 @@ export const useSyncManager = () => {
                     localDataChanged = true;
                 }
             } catch (error) {
-                console.error("Błąd podczas pobierania zmian ze zdalnej bazy danych:", error);
+                report("Pobieranie zmian przejść z serwera", error);
             }
         } catch (error) {
-            console.error("Błąd podczas procesu synchronizacji:", error);
+            report("Synchronizacja", error);
         } finally {
             isSyncing.current = false;
+        }
+
+        // Komunikaty dla użytkownika (pasek u góry ekranu) zamiast błędów w konsoli
+        if (unreachable) {
+            if (!outageNotified.current) {
+                outageNotified.current = true;
+                showSnackbar({ message: OUTAGE_MESSAGE, type: "warn" });
+            }
+        } else {
+            if (outageNotified.current && pushed > 0) {
+                showSnackbar({ message: "Połączono z serwerem - zmiany zostały zsynchronizowane.", type: "success" });
+            }
+            outageNotified.current = false;
+        }
+        if (rejected > 0 && !rejectedNotified.current) {
+            rejectedNotified.current = true;
+            showSnackbar({
+                message:
+                    rejected === 1
+                        ? "Nie udało się wysłać 1 przejścia - serwer odrzucił dane."
+                        : `Nie udało się wysłać przejść (${rejected}) - serwer odrzucił dane.`,
+                type: "warn",
+            });
         }
 
         if (catalogChanged) {
@@ -191,7 +238,7 @@ export const useSyncManager = () => {
             queryClient.invalidateQueries({ queryKey: ["ascents"] });
             queryClient.invalidateQueries({ queryKey: ["user-stats"] });
         }
-    }, [db, isConnected, currentUserId, offline, queryClient]);
+    }, [db, isConnected, currentUserId, offline, queryClient, showSnackbar]);
 
     // Synchronizacja po odzyskaniu sieci / potwierdzeniu dostępu do internetu / zalogowaniu
     useEffect(() => {

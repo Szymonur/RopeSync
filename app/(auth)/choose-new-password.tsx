@@ -6,6 +6,7 @@ import {
     ScrollView,
 } from "react-native";
 import { useLocalSearchParams, useRouter } from "expo-router";
+import { reportBackgroundError } from "../../lib/api/errors";
 import { useState } from "react";
 
 import ThemedView from "../../components/ThemedView";
@@ -98,7 +99,7 @@ const ChooseNewPassword = () => {
 				});
             }
         } catch (error) {
-            console.error(error);
+            reportBackgroundError("Nowe hasło", error);
 			showSnackbar({
 				message: "Błąd serwera, spróbuj ponownie za chwilę",
 				type: "error",

@@ -8,6 +8,8 @@ import {
     View,
 } from "react-native";
 import { Stack, useRouter } from "expo-router";
+import { reportBackgroundError, userMessage } from "../../lib/api/errors";
+import { useSnackbar } from "../../contexts/SnackbarContext";
 import Ionicons from "@expo/vector-icons/Ionicons";
 
 import ThemedView from "../../components/ThemedView";
@@ -27,6 +29,7 @@ import { useDebounce } from "../../lib/hooks/useDebounce";
 import { useFollowUser, useSearchUsers, useUnfollowUser } from "../../lib/hooks/useUsers";
 
 const SearchUsers = () => {
+    const { showSnackbar } = useSnackbar();
     const router = useRouter();
     const { colorScheme } = useTheme();
     const theme = Colors[colorScheme];
@@ -72,7 +75,8 @@ const SearchUsers = () => {
                 await followUser(user.id);
             }
         } catch (error) {
-            console.error("Błąd podczas zmiany obserwacji:", error);
+            reportBackgroundError("Zmiana obserwacji", error);
+            showSnackbar({ message: userMessage(error, "Nie udało się zmienić obserwacji."), type: "error" });
         }
     };
 

@@ -1,3 +1,4 @@
+import { NetworkError } from "../../../lib/api/errors";
 import api from "../../../lib/api/client";
 import { IRouteRepository } from "../interfaces/IRouteRepository";
 import { RouteListItem, RouteFilters, RouteDetails, NewRouteInput, CreatedRoute, GradeOption } from '../../../types/route';
@@ -61,7 +62,7 @@ export class ApiRouteRepository implements IRouteRepository {
             if (error.response) {
                 throw new ApiRequestError(error.response.data?.message || "Nie udało się dodać drogi.", error.response.status);
             }
-            throw new Error("Problem z połączeniem sieciowym.");
+            throw new NetworkError();
         }
     }
 

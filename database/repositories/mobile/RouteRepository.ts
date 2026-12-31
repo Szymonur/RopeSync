@@ -1,3 +1,4 @@
+import { isConnectivityProblem, reportBackgroundError } from "../../../lib/api/errors";
 import { ApiRouteRepository } from "../api/ApiRouteRepository";
 import { RouteListItem, RouteFilters, RouteDetails, NewRouteInput, CreatedRoute, GradeOption } from '../../../types/route';
 import { SQLiteDatabase } from "expo-sqlite";
@@ -289,7 +290,9 @@ export class MobileRouteRepository extends ApiRouteRepository {
                 );
                 sent++;
             } catch (error) {
-                console.error(`Nie udało się wysłać drogi ${route.id_drogi}:`, error);
+                // Serwer nieosiągalny - przerywamy, menedżer synchronizacji spróbuje później
+                if (isConnectivityProblem(error)) throw error;
+                reportBackgroundError(`Wysyłanie drogi ${route.id_drogi}`, error);
             }
         }
         return sent;

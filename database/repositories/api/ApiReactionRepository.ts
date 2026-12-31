@@ -1,3 +1,4 @@
+import { NetworkError } from "../../../lib/api/errors";
 import api from "../../../lib/api/client";
 import { IReactionRepository } from "../interfaces/IReactionRepository";
 import { Reaction, ReactionNotification } from "../../../types/reaction";
@@ -10,7 +11,7 @@ export class ApiReactionRepository implements IReactionRepository {
             if (error.response) {
                 throw new Error("Wystąpił błąd podczas dodawnia reakcji.");
             }
-        	throw new Error("Problem z połączeniem sieciowym.");
+        	throw new NetworkError();
         }
 	}
 	async deleteReaction(ascentId: string, signal?: AbortSignal): Promise<void> {
@@ -20,7 +21,7 @@ export class ApiReactionRepository implements IReactionRepository {
             if (error.response) {
                 throw new Error("Wystąpił błąd podczas usuwania reakcji.");
             }
-        	throw new Error("Problem z połączeniem sieciowym.");
+        	throw new NetworkError();
         }
 	}
 	async getUnreadReactions(): Promise<ReactionNotification[]> {
@@ -34,7 +35,7 @@ export class ApiReactionRepository implements IReactionRepository {
 			if (error.response) {
 				throw new Error("Wystąpił błąd podczas pobierania nieprzeczytanych reakcji.");
 			}
-			throw new Error("Problem z połączeniem sieciowym.");
+			throw new NetworkError();
 		}
 	}
 // /unread/count
@@ -48,7 +49,7 @@ export class ApiReactionRepository implements IReactionRepository {
 			if (error.response) {
 				throw new Error("Wystąpił błąd podczas pobierania nieprzeczytanych reakcji.");
 			}
-			throw new Error("Problem z połączeniem sieciowym.");
+			throw new NetworkError();
 		}
 	}
 
@@ -59,7 +60,7 @@ export class ApiReactionRepository implements IReactionRepository {
 			if (error.response) {
 				throw new Error("Wystąpił błąd podczas oznaczania reakcji jako przeczytane.");
 			}
-			throw new Error("Problem z połączeniem sieciowym.");
+			throw new NetworkError();
 		}
 	}
 
@@ -75,7 +76,7 @@ export class ApiReactionRepository implements IReactionRepository {
 			if (error.response) {
 				throw new Error("Wystąpił błąd podczas pobierania powiadomień.");
 			}
-			throw new Error("Problem z połączeniem sieciowym.");
+			throw new NetworkError();
 		}
 	}
 
@@ -90,7 +91,7 @@ export class ApiReactionRepository implements IReactionRepository {
 			if (error.response) {
 				throw new Error("Wystąpił błąd podczas pobierania reakcji dla przejścia.");
 			}
-			throw new Error("Problem z połączeniem sieciowym.");
+			throw new NetworkError();
 		}
 	}
 }

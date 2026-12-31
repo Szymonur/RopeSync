@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import { FlatList, StyleSheet, View, ActivityIndicator, TouchableOpacity } from "react-native";
 import { Stack, useRouter } from "expo-router";
+import { isConnectivityProblem, reportBackgroundError, userMessage } from "../../lib/api/errors";
+import { useSnackbar } from "../../contexts/SnackbarContext";
 import { useRepositories } from "../../contexts/RepositoryContext";
 import { useAuth } from "../../contexts/AuthContext";
 import { useTheme } from "../../contexts/ThemeContext";
@@ -13,6 +15,7 @@ import { ReactionNotification } from "../../types/reaction";
 import Spacer from "../../components/Spacer";
 
 export default function NotificationsScreen() {
+    const { showSnackbar } = useSnackbar();
     const { colorScheme } = useTheme();
     const theme = Colors[colorScheme];
     const { currentUserId } = useAuth();
@@ -34,7 +37,8 @@ export default function NotificationsScreen() {
 					await repo.markAllAsRead();
 				}
             } catch (error) {
-                console.error("Error fetching notifications:", error);
+                reportBackgroundError("Pobieranie powiadomień", error);
+                if (isConnectivityProblem(error)) showSnackbar({ message: userMessage(error), type: "warn" });
             } finally {
                 setLoading(false);
             }
