@@ -1,38 +1,26 @@
-# Zrzuty ekranu do pracy i dokumentacji
+# Zrzuty ekranu do pracy
 
-Lista ekranów do sfotografowania z podpisami (do rozdziału o aplikacji i do załącznika z instrukcją). Pliki zapisuj w `docs/screenshots/` pod podanymi nazwami – wtedy podpisy i odwołania w LaTeX-u zgadzają się z plikami.
+W pracy zrzuty są tylko tam, gdzie pokazują coś, czego nie widać w diagramie i nie da się krótko opisać słowami. Reszta systemu jest pokazana diagramami (architektura, ERD, synchronizacja offline, tokeny), które powstają razem z tekstem rozdziałów. Zwykłe ekrany (logowanie, rejestracja, katalog, ustawienia) opisuje tekst, bez rycin.
+
+Każda rycina składa się z 2–3 ekranów obok siebie (`subfigure`, ok. 0,3 `\textwidth` na ekran). Pliki zapisuj w `docs/screenshots/` pod podanymi nazwami.
 
 ## Przygotowanie
 
-1. Backend na Dockerze po `npm run db:init`, `npm run db:seed` i `npm run db:add-gym -- "Karma Dębiec" "Polska" 52.38 16.92`.
-2. Żeby feed i profil innej osoby nie były puste: zaloguj się jako `kasia_alpinistka` i `michal_crag` (hasło `Password1!`), dodaj każdemu 2–3 przejścia ręcznie; potem zaloguj się jako `szymon_climber` (obserwuje oba konta z seeda) i polub jedno przejście.
-3. Przejścia z urządzenia: firmware `belayer-demo`, w Serial Monitorze `s 2` (odpadnięcia) albo `s 6` (mieszane), start z aplikacji, po końcu scenariusza „Pobierz”.
-4. Jeden motyw dla wszystkich zrzutów (aplikacja ma ciemny), pasek stanu bez powiadomień, ta sama godzina na zrzutach jednej serii nie jest potrzebna.
-5. Android: przycisk zasilania + ściszanie; wersja webowa: okno ok. 1280×800.
+1. Backend na Dockerze po `npm run db:init` i `npm run db:seed`.
+2. Feed i profil innej osoby: zaloguj się jako `kasia_alpinistka` i `michal_crag` (hasło `Password1!`), dodaj każdemu 2–3 przejścia; potem jako `szymon_climber` (obserwuje oba konta) polub jedno przejście.
+3. Czytelny Heightline (rycina 2): w RopeSyncBackend `npm run db:demo-ascent -- szymon_climber` (opcjonalnie fragment nazwy drogi jako drugi argument), potem w aplikacji odśwież listę przejść. Przejście ma 3 wpinki, krótką linę, odpadnięcie i blok co 1,8 m.
+4. Przejście z urządzenia (rycina 1): firmware `belayer-demo`, w Serial Monitorze `s 2`, start z aplikacji, po końcu scenariusza otwórz listę w urządzeniu.
+5. Ten sam motyw i ten sam rozmiar wyświetlania na wszystkich zrzutach, pasek stanu bez powiadomień, klawiatura schowana.
 
-## Lista
+## Ryciny w treści
 
-| # | plik | ekran i stan | podpis |
+| rycina | pliki | ekrany | podpis i co czytelnik ma zauważyć |
 |---|---|---|---|
-| 1 | `01-logowanie.png` | ekran logowania | Ekran logowania |
-| 2 | `02-rejestracja.png` | rejestracja z wypełnionymi polami | Rejestracja nowego konta |
-| 3 | `03-feed.png` | Start: feed obserwowanych z polubieniem | Feed przejść obserwowanych wspinaczy |
-| 4 | `04-profil.png` | Ty: liczba przejść, życiówki, wykresy | Profil użytkownika ze statystykami |
-| 5 | `05-profil-innej-osoby.png` | profil `michal_crag` otwarty z feedu (nagłówek z przyciskiem Obserwujesz) | Profil innego wspinacza |
-| 6 | `06-wyszukiwanie-osob.png` | lupka: wyniki dla „ka” | Wyszukiwanie wspinaczy |
-| 7 | `07-katalog.png` | Drogi: lista rejonów / wyszukiwanie dróg | Katalog dróg wspinaczkowych |
-| 8 | `08-droga.png` | szczegóły drogi z Sokolików | Szczegóły drogi |
-| 9 | `09-przejscia.png` | Przejścia: lista z filtrami | Dziennik przejść |
-| 10 | `10-przejscie-heightline.png` | szczegóły przejścia z urządzenia (Heightline, karty zdarzeń) | Przebieg przejścia (Heightline) ze zdarzeniami |
-| 11 | `11-formularz-przejscia.png` | ręczne dodawanie przejścia (wybrana droga, styl, data) | Ręczny zapis przejścia |
-| 12 | `12-nowa-droga.png` | formularz nowej drogi (ścianka albo skała, wycena) | Dodawanie nowej drogi |
-| 13 | `13-urzadzenie-polaczenie.png` | Urządzenie (konto zwykłe): połączono, przejście w toku z licznikiem czasu | Połączenie z urządzeniem i rejestracja przejścia |
-| 14 | `14-urzadzenie-lista.png` | lista przejść w urządzeniu z ikonami zdarzeń | Przejścia zapisane w urządzeniu |
-| 15 | `15-podglad-sesji.png` | podgląd sesji (wykres wysokości, maks. siła) | Podgląd przejścia przed zapisem |
-| 16 | `16-zapis-z-urzadzenia.png` | formularz zapisu z urządzenia – dostępne tylko style AF i TR po odpadnięciu | Zapis przejścia z urządzenia z ograniczeniem stylów |
-| 17 | `17-widok-deweloperski.png` | Urządzenie (konto `developer`): dane na żywo, nagrywanie | Widok deweloperski – dane z czujników na żywo |
-| 18 | `18-offline.png` | wyłączony backend: pomarańczowy pasek „Brak połączenia z serwerem…” | Praca bez połączenia z serwerem |
-| 19 | `19-web.png` | wersja webowa (`npm run web`): feed albo profil | Wersja webowa aplikacji |
-| 20 | `20-swagger.png` | backend: `http://localhost:8443/api-docs` | Dokumentacja API (Swagger) |
+| 1 | `urzadzenie-a-lista.png`, `urzadzenie-b-podglad.png`, `urzadzenie-c-zapis.png` | (a) lista przejść w urządzeniu z ikonami zdarzeń, (b) podgląd sesji przed zapisem, (c) formularz zapisu z dostępnymi tylko stylami AF i TR | Zapis przejścia z urządzenia: podsumowanie liczone na urządzeniu i ograniczenie stylów po odpadnięciu |
+| 2 | `heightline.png` | szczegóły przejścia pokazowego: oś wysokości z kartami zdarzeń i stanowiskiem | Heightline: zdarzenia rozmieszczone według wysokości na drodze |
+| 3 | `spolecznosc-a-feed.png`, `spolecznosc-b-profil.png`, `spolecznosc-c-inna-osoba.png` | (a) feed z polubieniem, (b) własny profil ze statystykami, (c) profil `michal_crag` z przyciskiem Obserwujesz | Część społecznościowa: feed, statystyki i obserwowanie |
+| 4 (opcjonalnie) | `offline.png` | wyłączony backend: pasek „Brak połączenia z serwerem…”, lista przejść nadal działa | Praca bez połączenia z serwerem (offline-first) |
 
-Do instrukcji użytkownika (załącznik) wystarczą zwykle zrzuty 1, 3, 4, 9, 11, 13–16.
+## Załącznik (tylko jeśli promotor chce instrukcji użytkownika)
+
+Logowanie, katalog dróg z wyszukiwaniem, ręczny zapis przejścia i połączenie z urządzeniem, po jednej rycinie z 2–3 ekranami. Swagger (`http://localhost:8443/api-docs`) najwyżej jeden zrzut w załączniku o API.
