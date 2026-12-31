@@ -4,6 +4,21 @@ Telefon łączy się tylko z **urządzeniem asekurującego** (`belayer_platformi
 
 Ekran **Urządzenie** nagrywa strumień do lokalnej bazy SQLite (migracja 9: `Sesje_pomiarowe`, `Probki_sesji`, `Zdarzenia_sesji`; migracja 10: status czujników, surowy tensometr, żyroskop, `Kalibracje_sesji`; migracja 11: `id_urzadzenia`, `Detekcje_sesji`, `Predykcje_sesji`) i eksportuje każdą sesję do plików.
 
+## Dwa tryby pracy (firmware 2.1)
+
+Po połączeniu aplikacja ustawia tryb urządzenia według konta: `MODE:USER` (zwykłe konto) albo `MODE:DEV` (konto deweloperskie). Urządzenie pamięta tryb po wyłączeniu i potwierdza go `ACK:MODE:<USER|DEV>`; firmware starszy niż 2.1 nie odpowiada – aplikacja zostaje wtedy przy pobieraniu surowych próbek.
+
+| | tryb zwykły (`USER`) | tryb deweloperski (`DEV`) |
+|---|---|---|
+| zapis w urządzeniu | podsumowanie sesji, zdarzenia z parametrami, profil wysokości 1 Hz (kilka KB) | to samo + surowe próbki 20 Hz i wyniki modelu |
+| dane na żywo w aplikacji | nie (tylko zdarzenia i stan) | tak |
+| pobranie przejścia | `GETSUM:<uid>` → `SUM`, `EV`, `PRF`, `END:<uid>:<liczba EV>` | `GET:<uid>:<od_seq>` (opis niżej) |
+| widok w aplikacji | lista przejść z liczbą zdarzeń, podgląd Heightline, zapis jako przejście | nagrywanie, etykiety, eksport CSV |
+
+Parametry przejścia (wysokość przed zdarzeniem, siła szczytowa, spadek przy odpadnięciu, stanowisko, profil) liczy urządzenie według tych samych reguł co `lib/recording/heightline.ts`; aplikacja tylko zamienia jednostki (`heightlineFromDevice`). Po zapisaniu przejścia aplikacja wysyła `DONE:<uid>` (urządzenie może usunąć sesję, gdy zabraknie miejsca), po odrzuceniu – `DEL:<uid>` (urządzenie usuwa ją od razu, `ACK:DEL:<uid>`). Lista sesji (`SES`) zawiera już liczbę wpinek, odpadnięć, bloków i krótkich lin oraz maksymalną wysokość, więc aplikacja pokazuje je bez pobierania.
+
+Opisy komunikatów: `Protocol.h` (identyczny w obu projektach firmware), parser: `lib/ble/protocol.ts` (testy: `lib/ble/__tests__/protocol.test.ts`). Dalsza część dokumentu dotyczy trybu deweloperskiego.
+
 ## Przebieg sesji
 
 1. Start: przycisk na urządzeniu wspinacza albo „Rozpocznij sesję” w aplikacji. W obu przypadkach urządzenie przysyła `SESSION:…:NEW` i aplikacja otwiera sesję. Po przycisku tara jest liczona po 1,5 s.
