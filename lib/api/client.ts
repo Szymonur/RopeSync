@@ -67,6 +67,11 @@ const refreshAccessToken = async (): Promise<string | null> => {
     if (!json?.accessToken) {
         return null;
     }
+    // Rotacja: serwer zużywa poprzedni refresh token i wydaje nowy - trzeba go zapisać,
+    // inaczej kolejne odświeżenie użyłoby zużytego tokenu i serwer zakończyłby sesję
+    if (typeof json.refreshToken === "string" && json.refreshToken.length > 0) {
+        await authStorage.saveRefreshToken(json.refreshToken);
+    }
     await authStorage.saveAccessToken(json.accessToken);
     return json.accessToken as string;
 };
