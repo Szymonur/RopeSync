@@ -278,6 +278,8 @@ return (
                             <View style={isWeb ? styles.webLeftColumn : undefined}>
                                 <DateTimePicker
                                     mode="single"
+                                    locale="pl"
+                                    firstDayOfWeek={1}
                                     date={data}
                                     onChange={({ date }) => {
                                         if (date) setData(formatDate(date));

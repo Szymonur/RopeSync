@@ -16,10 +16,10 @@ Każda rycina składa się z 2–3 ekranów obok siebie (`subfigure`, ok. 0,3 `\
 
 | rycina | pliki | ekrany | podpis i co czytelnik ma zauważyć |
 |---|---|---|---|
-| 1 | `urzadzenie-a-lista.png`, `urzadzenie-b-podglad.png`, `urzadzenie-c-zapis.png` | (a) lista przejść w urządzeniu z ikonami zdarzeń, (b) podgląd sesji przed zapisem, (c) formularz zapisu z dostępnymi tylko stylami AF i TR | Zapis przejścia z urządzenia: podsumowanie liczone na urządzeniu i ograniczenie stylów po odpadnięciu |
-| 2 | `heightline.png` | szczegóły przejścia pokazowego: oś wysokości z kartami zdarzeń i stanowiskiem | Heightline: zdarzenia rozmieszczone według wysokości na drodze |
-| 3 | `spolecznosc-a-feed.png`, `spolecznosc-b-profil.png`, `spolecznosc-c-inna-osoba.png` | (a) feed z polubieniem, (b) własny profil ze statystykami, (c) profil `michal_crag` z przyciskiem Obserwujesz | Część społecznościowa: feed, statystyki i obserwowanie |
-| 4 (opcjonalnie) | `offline.png` | wyłączony backend: pasek „Brak połączenia z serwerem…”, lista przejść nadal działa | Praca bez połączenia z serwerem (offline-first) |
+| 1 | `urzadzenie-a-lista.jpg`, `urzadzenie-b-podglad.jpg`, `urzadzenie-c-zapis.jpg` | (a) lista przejść w urządzeniu z ikonami zdarzeń, (b) podgląd sesji przed zapisem, (c) formularz zapisu z dostępnymi tylko stylami AF i TR | Zapis przejścia z urządzenia: podsumowanie liczone na urządzeniu i ograniczenie stylów po odpadnięciu |
+| 2 | `heightline.jpg` | szczegóły przejścia pokazowego: oś wysokości z kartami zdarzeń i stanowiskiem | Heightline: zdarzenia rozmieszczone według wysokości na drodze |
+| 3 | `spolecznosc-a-feed.jpg`, `spolecznosc-b-profil.jpg`, `spolecznosc-c-inna-osoba.jpg` | (a) feed z polubieniem, (b) własny profil ze statystykami, (c) profil `michal_crag` z przyciskiem Obserwujesz | Część społecznościowa: feed, statystyki i obserwowanie |
+| 4 (opcjonalnie) | `offline.jpg` | wyłączony backend: pasek „Brak połączenia z serwerem…”, lista przejść nadal działa | Praca bez połączenia z serwerem (offline-first) |
 
 ## Załącznik (tylko jeśli promotor chce instrukcji użytkownika)
 

@@ -162,6 +162,8 @@ const AscentsFilters = ({ visible, onClose, onApply, currentFilters }: AscentsFi
                 <ThemedText style={styles.label}>Zakres dat</ThemedText>
                 <DateTimePicker
                     mode="range"
+                    locale="pl"
+                    firstDayOfWeek={1}
                     startDate={dateFrom}
                     endDate={dateTo}
                     onChange={({ startDate, endDate }) => {
